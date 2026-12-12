@@ -1,0 +1,10 @@
+{
+  "name": "qbrl-quickbooks-client",
+  "private": true,
+  "scripts": {
+    "quickbooks": "intuit"
+  },
+  "dependencies": {
+    "intuit-cli": "0.2.4"
+  }
+}
