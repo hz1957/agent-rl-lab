@@ -1,1 +1,0 @@
-"""Wordle — OpenEnv (MCP) implementation."""

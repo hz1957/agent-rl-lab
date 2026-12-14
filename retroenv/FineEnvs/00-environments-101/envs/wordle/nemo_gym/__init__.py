@@ -1,1 +1,0 @@
-"""Wordle — NeMo Gym implementation."""
