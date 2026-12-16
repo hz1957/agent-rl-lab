@@ -70,6 +70,12 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "temperature": 0.0,
         "extra_body": {"usage": {"include": True}},
     },
+    "aliyun": {
+        "backend": "openai",
+        "endpoint": os.getenv("RETROENV_MODEL_ENDPOINT"),
+        "key": "RETROENV_MODEL_API_KEY",
+        "tool_choice": "auto",
+    },
     "custom": {
         "backend": "openai",
         "endpoint": None,

@@ -87,3 +87,41 @@ Three loops implement the same protocol: `agent.py` for OpenAI-compatible chat, 
 | `progress.json`, `summary.json` | Coverage, pass@1 with a Wilson CI, exact route rate, reward and components, tool calls, no-emit and refusal rates, cost, and breakdowns by route count, step cap and heuristic tier |
 
 Rerun the same command to resume. Graded episodes are kept, and those that hit a provider or transport error are retried. `runs/` is gitignored; `dataset/publish_release.py --runs runs` publishes them with the release.
+
+## RetroNova single-step benchmarks
+
+From the `09-retroenv` directory, inspect the four files in `retroenv/benchmarks`, then run a small sample.
+
+```sh
+.venv/bin/python -m eval.run_benchmarks inspect
+.venv/bin/python -m eval.run_benchmarks run --mode both --provider aliyun --direct \
+  --benchmark ../../benchmarks/tier2_gold.json --limit 2 --output runs/retronova-smoke
+.venv/bin/python -m eval.run_benchmarks score --output runs/retronova-smoke --mode both --top-k 1 3 5 10
+```
+
+The default selection evaluates each recorded reaction step independently. Use `--steps final` to
+evaluate the final step of each entry. Omit `--benchmark` to use all four tiers, or repeat it to select
+several files. Aliyun reads its model, endpoint, and key from the environment or `retroenv/.env`.
+`--direct` adds the model hostname to the evaluation process's proxy exclusions.
+
+The agent ranks up to ten one-step precursor sets per question by default. The prompt contains
+the target and task instructions. Gold answers feed the scorer. `--mode both` applies the two
+RetroNova scoring modes to the same ranked prediction.
+
+- `all` requires the exact reactant set, including reagents listed in the gold answer.
+- `substrate` requires every gold substrate and accepts extra predicted components.
+  For Tier 0b's ambiguous role labels, the scorer uses the reference reagent list and
+  explicit auxiliary roles from Tier 1 and Tier 2. When a gold answer has no substrates,
+  the scorer falls back to exact matching of the full reactant set.
+
+An alternative applies to the entry and product it describes. Both its final-step inputs and
+its leaf precursors can match. The scorer splits dotted SMILES, ignores duplicate components,
+and checks canonical SMILES, full InChIKey, then raw string equality for unparseable pairs.
+Candidates keep their submitted ranks. A question hits at K when one of its first K candidates
+matches a gold answer. The denominator is all selected questions, including those with missing,
+empty, or failed predictions.
+
+`summary.json` reports Hit@Top1, Hit@Top3, Hit@Top5, Hit@Top10, MRR, and the rate of nonempty
+predictions without API errors, overall and by tier. `scores.json` records the first hit rank
+and matching gold answer for each question and mode. Rerun with the same prediction settings
+to resume, or use `score` to apply either mode to the saved predictions without model calls.

@@ -1,0 +1,200 @@
+"""Regression tests for role labels, alternative answers, and ranking."""
+
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+
+from openai.types.chat import ChatCompletion
+
+from eval import benchmark_adapter as adapter
+from eval import benchmark_chem, run_benchmarks
+
+
+def fixture_file(tmp_path):
+    row = {
+        "entry_id": "example", "step_index": 1, "is_final_step": True,
+        "product_canonical": "CCO",
+        "reactants_canonical": ["C=C", "O", "[Na+].[Cl-]", "O"],
+        "reactant_details": [
+            {"smiles": "C=C", "role": "substrate"},
+            {"smiles": "O", "role": "reagent"},
+            {"smiles": "[Na+].[Cl-]", "role": "catalyst"},
+        ],
+    }
+    path = tmp_path / "tier2.json"
+    path.write_text(json.dumps({
+        "schema_version": 2, "reactions": [row], "alternatives": {"example": [{
+            "id": "alt", "review": {"status": "pending"},
+            "preceding_steps": [{"product": "O=CC", "reactants": ["CO"], "reagents": ["Cl"]}],
+            "final_step": {"product": "OCC", "reactants": ["CC=O"], "reagents": ["O"]},
+        }]},
+    }), encoding="utf-8")
+    return path
+
+
+def tree(precursors, product="CCO"):
+    return {
+        "type": "mol", "smiles": product, "in_stock": False,
+        "children": [{
+            "type": "reaction", "children": [
+                {"type": "mol", "smiles": molecule, "in_stock": False, "children": []} for molecule in precursors
+            ],
+        }],
+    }
+
+
+def episode(*routes):
+    return {"status": "evaluated", "submission": {"routes": list(routes)}}
+
+
+def test_all_matches_exactly_and_substrate_allows_extras(tmp_path):
+    path = fixture_file(tmp_path)
+    (question,), notes = adapter.load_questions([path])
+    assert not notes
+    assert question.substrate_source == "labelled"
+    full = episode(tree(["[Cl-].[Na+]", "C=C", "O", "O"]))
+    assert adapter.score_question(question, "all", full)["matched_answer"] == "primary"
+    with_extra = episode(tree(["[Cl-].[Na+]", "C=C", "O", "N"]))
+    assert adapter.score_question(question, "all", with_extra)["match_rank"] is None
+    assert adapter.score_question(question, "substrate", with_extra)["match_rank"] == 1
+    without_substrate = episode(tree(["[Cl-].[Na+]", "O"]))
+    assert adapter.score_question(question, "substrate", without_substrate)["match_rank"] is None
+
+
+def test_alternative_accepts_final_inputs_and_multistep_leaves(tmp_path):
+    path = fixture_file(tmp_path)
+    data = json.loads(path.read_text())
+    data["reactions"].insert(0, {
+        "entry_id": "example", "step_index": 0, "product_canonical": "CC=O",
+        "reactants_canonical": ["CO", "Cl"],
+    })
+    path.write_text(json.dumps(data), encoding="utf-8")
+    (earlier, question), notes = adapter.load_questions([path])
+    assert not notes
+    assert [answer.label for answer in earlier.answers] == ["primary"]
+    one_step = tree(["CC=O", "O"])
+    full_route = tree(["CC=O", "O"])
+    full_route["children"][0]["children"][0] = tree(["CO", "Cl"], product="CC=O")
+    for route in (one_step, full_route):
+        for mode in adapter.MODES:
+            assert adapter.score_question(question, mode, episode(route))["matched_answer"] == "alt"
+    assert adapter.score_question(question, "substrate", episode(tree(["CO", "N"])))["matched_answer"] == "alt"
+    assert adapter.score_question(question, "all", episode(tree(["CO", "N"])))["match_rank"] is None
+
+
+def test_ambiguous_roles_use_reagent_library_and_fall_back_to_full_match(tmp_path):
+    legacy = tmp_path / "tier0b.json"
+    legacy.write_text(json.dumps([
+        {
+            "entry_id": "example", "step_index": 1, "reaction_smiles": "C=C.O>>CCO",
+            "reactant_details": [{"smiles": value, "role": "substrate_or_reagent"} for value in ("C=C", "O")],
+        },
+        {
+            "entry_id": "example", "step_index": 2, "reaction_smiles": "O.F>>OF", "is_final_step": True,
+            "reactant_details": [{"smiles": value, "role": "substrate_or_reagent"} for value in ("O", "F")],
+        },
+    ]), encoding="utf-8")
+    (inferred, fallback), _ = adapter.load_questions([legacy])
+    assert inferred.substrate_source == "inferred"
+    assert inferred.answers[0].substrates == {"C=C"}
+    assert fallback.substrate_source == "full_fallback"
+    assert adapter.score_question(fallback, "substrate", episode(tree(["O"], product="OF")))["match_rank"] is None
+    assert adapter.score_question(fallback, "substrate", episode(tree(["F", "O"], product="OF")))["match_rank"] == 1
+    assert adapter.load_questions([legacy], "final")[0] == [fallback]
+
+
+def test_molecular_equivalence_uses_full_inchikey_and_unparseable_fallback():
+    assert benchmark_chem.same_molecule("OCC", "CCO")
+    assert benchmark_chem.same_molecule("NCC(=O)O", "[NH3+]CC(=O)[O-]")
+    assert not benchmark_chem.same_molecule("C[C@H](O)F", "C[C@@H](O)F")
+    assert benchmark_chem.same_molecule(" invalid token ", "invalid token")
+    assert not benchmark_chem.same_molecule(" invalid token ", "O")
+
+
+def test_hit_at_k_preserves_rank_and_counts_missing_predictions(tmp_path):
+    (question,), _ = adapter.load_questions([fixture_file(tmp_path)])
+    prediction = episode(
+        tree(["CO"]),
+        tree(["CC=O", "O"], product="CCN"),
+        tree(["O", "CC=O"]),
+    )
+    score = adapter.score_question(question, "all", prediction)
+    assert score["match_rank"] == 3
+    assert score["matched_answer"] == "alt"
+    rows = [
+        score,
+        adapter.score_question(question, "all", None),
+        adapter.score_question(question, "all", episode()),
+        adapter.score_question(question, "all", {"status": "api_error"}),
+    ]
+    metrics = adapter.hit_metrics(rows, [1, 3])
+    assert metrics["questions"] == 4
+    assert metrics["missing"] == metrics["empty"] == metrics["api_errors"] == 1
+    assert metrics["topk_exact_accuracy"] == {"1": 0, "3": 0.25}
+    assert metrics["hit@top3"] == 0.25
+    assert metrics["solved_rate"] == 0.25
+    assert metrics["mrr"] == (1 / 3) / 4
+
+
+def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, monkeypatch):
+    benchmark = fixture_file(tmp_path)
+    output = tmp_path / "run"
+    requests = []
+
+    def create(**request):
+        requests.append(request)
+        user = request["messages"][1]["content"]
+        assert "CCO" in user
+        assert "CC=O" not in user
+        emit = next(tool["function"] for tool in request["tools"] if tool["function"]["name"] == "emit_routes")
+        assert emit["parameters"]["properties"]["submission"]["properties"]["routes"]["maxItems"] == 10
+        return ChatCompletion.model_validate({
+            "id": "test", "object": "chat.completion", "created": 1, "model": "stub",
+            "choices": [{
+                "index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "tool_calls": [{
+                        "id": "terminal", "type": "function", "function": {
+                            "name": "emit_routes",
+                            "arguments": json.dumps({"submission": {"routes": [tree(["O", "C=C"])]}}),
+                        },
+                    }],
+                },
+            }],
+        })
+
+    class Client:
+        chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: Client())
+    monkeypatch.setattr(run_benchmarks, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("RETROENV_MODEL_API_KEY", "test")
+    run_args = [
+        "run_benchmarks.py", "run", "--benchmark", str(benchmark), "--mode", "all",
+        "--model", "stub", "--endpoint", "https://example.test/v1", "--output", str(output),
+    ]
+    monkeypatch.setattr(sys, "argv", run_args)
+    assert run_benchmarks.main() == 0
+    run_args[run_args.index("--mode") + 1] = "both"
+    assert run_benchmarks.main() == 0
+    assert len(requests) == 1
+    assert len(list((output / "episodes").glob("*.json"))) == 1
+    initial = json.loads((output / "summary.json").read_text())["metrics"]
+    assert initial["all"]["overall"]["hit@top10"] == 0
+    assert initial["substrate"]["overall"]["hit@top1"] == 1
+
+    monkeypatch.setattr(sys, "argv", [
+        "run_benchmarks.py", "score", "--output", str(output), "--mode", "substrate", "--top-k", "1", "3",
+    ])
+    assert run_benchmarks.main() == 0
+    assert len(requests) == 1
+    metrics = json.loads((output / "summary.json").read_text())["metrics"]
+    assert list(metrics) == ["substrate"]
+    assert metrics["substrate"]["overall"]["hit@top3"] == 1

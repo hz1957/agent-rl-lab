@@ -13,11 +13,11 @@ import json
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import json_repair
 
-from .client import RetroEnvClient
+from .client import ToolOutcome
 
 SYSTEM_PROMPT = (
     "You are a retrosynthesis planning agent. Plan with the tools: inspect molecules, search "
@@ -129,7 +129,13 @@ def recorded(entry: dict[str, Any], message: Any) -> dict[str, Any]:
     return {**entry, "reasoning": str(thinking)} if thinking else entry
 
 
-def close_episode(env: RetroEnvClient) -> tuple[dict[str, Any], Any]:
+class RouteToolClient(Protocol):
+    def openai_tools(self) -> list[dict[str, Any]]: ...
+
+    def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome: ...
+
+
+def close_episode(env: RouteToolClient) -> tuple[dict[str, Any], Any]:
     """Score an episode the model never closed, and return (score, submission).
 
     An emit_routes call that failed in transport may still have been scored by
@@ -150,12 +156,19 @@ def close_episode(env: RetroEnvClient) -> tuple[dict[str, Any], Any]:
     return score, None if already_complete else {"routes": []}
 
 
-def run_episode(llm: Any, env: RetroEnvClient, opening: dict[str, Any], config: AgentConfig) -> dict[str, Any]:
+def run_episode(
+    llm: Any,
+    env: RouteToolClient,
+    opening: dict[str, Any],
+    config: AgentConfig,
+    *,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> dict[str, Any]:
     tools = env.openai_tools()
     emit_tool = [tool for tool in tools if tool["function"]["name"] == "emit_routes"]
     allowed = {tool["function"]["name"] for tool in tools}
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SYSTEM_PROMPT.format(max_turns=config.max_turns)},
+        {"role": "system", "content": system_prompt.format(max_turns=config.max_turns)},
         {"role": "user", "content": opening["prompt"]},
     ]
     transcript: list[dict[str, Any]] = []
