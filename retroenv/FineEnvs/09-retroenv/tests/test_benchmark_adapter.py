@@ -6,6 +6,7 @@ import json
 import sys
 from types import SimpleNamespace
 
+import pytest
 from openai.types.chat import ChatCompletion
 
 from eval import benchmark_adapter as adapter
@@ -113,6 +114,48 @@ def test_molecular_equivalence_uses_full_inchikey_and_unparseable_fallback():
     assert not benchmark_chem.same_molecule(" invalid token ", "O")
 
 
+@pytest.mark.parametrize(("bonded", "ionic"), [
+    ("[NaH]", "[H-].[Na+]"),
+    ("[Na+][H-]", "[H-].[Na+]"),
+    ("O[Na]", "[Na+].[OH-]"),
+    ("[Na]OC", "C[O-].[Na+]"),
+    ("FC(F)(F)CO[Na]", "[Na+].[O-]CC(F)(F)F"),
+    ("O=C(O[K])O[K]", "[K+].[K+].O=C([O-])[O-]"),
+    ("[Li]I", "[Li+].[I-]"),
+    ("[Na+][BH4-]", "[BH4-].[Na+]"),
+    ("[2H][23Na]", "[2H-].[23Na+]"),
+])
+def test_precursor_sets_match_bonded_and_ionic_salt_notation(bonded, ionic):
+    assert benchmark_chem.set_equivalent(benchmark_chem.components([bonded]), benchmark_chem.components([ionic]))
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("[NaH]", "O=[NaH]"),
+    ("[Na]", "[Na+]"),
+    ("O[Na]", "[Na+].O"),
+    ("CO[Na+]", "C[O-].[Na+]"),
+    ("CO[Na]", "C[O-].[K+]"),
+    ("[2H][Na]", "[H-].[Na+]"),
+])
+def test_precursor_sets_preserve_distinct_species(left, right):
+    assert not benchmark_chem.set_equivalent(benchmark_chem.components([left]), benchmark_chem.components([right]))
+
+
+def test_all_scores_sodium_hydride_at_its_submitted_rank(tmp_path):
+    path = fixture_file(tmp_path)
+    data = json.loads(path.read_text())
+    data["reactions"][0]["reactants_canonical"] = ["C=C", "[H-]", "[Na+]"]
+    data["reactions"][0]["reactant_details"] = [
+        {"smiles": "C=C", "role": "substrate"},
+        {"smiles": "[H-].[Na+]", "role": "base"},
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    (question,), _ = adapter.load_questions([path])
+    prediction = episode(tree(["C=C", "[H-]"]), tree(["C=C", "[NaH]"]))
+    assert adapter.score_question(question, "all", prediction)["match_rank"] == 2
+    assert adapter.score_question(question, "substrate", prediction)["match_rank"] == 1
+
+
 def test_hit_at_k_preserves_rank_and_counts_missing_predictions(tmp_path):
     (question,), _ = adapter.load_questions([fixture_file(tmp_path)])
     prediction = episode(
@@ -138,7 +181,7 @@ def test_hit_at_k_preserves_rank_and_counts_missing_predictions(tmp_path):
     assert metrics["mrr"] == (1 / 3) / 4
 
 
-def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, monkeypatch):
+def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, monkeypatch, capsys):
     benchmark = fixture_file(tmp_path)
     output = tmp_path / "run"
     requests = []
@@ -152,6 +195,7 @@ def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, mo
         assert emit["parameters"]["properties"]["submission"]["properties"]["routes"]["maxItems"] == 10
         return ChatCompletion.model_validate({
             "id": "test", "object": "chat.completion", "created": 1, "model": "stub",
+            "usage": {"prompt_tokens": 22, "completion_tokens": 13, "total_tokens": 35},
             "choices": [{
                 "index": 0, "finish_reason": "tool_calls", "message": {
                     "role": "assistant", "tool_calls": [{
@@ -177,18 +221,20 @@ def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, mo
     monkeypatch.setattr(run_benchmarks, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("RETROENV_MODEL_API_KEY", "test")
     run_args = [
-        "run_benchmarks.py", "run", "--benchmark", str(benchmark), "--mode", "all",
+        "run_benchmarks.py", "run", "--benchmark", str(benchmark), "--mode", "both",
         "--model", "stub", "--endpoint", "https://example.test/v1", "--output", str(output),
     ]
     monkeypatch.setattr(sys, "argv", run_args)
     assert run_benchmarks.main() == 0
-    run_args[run_args.index("--mode") + 1] = "both"
-    assert run_benchmarks.main() == 0
-    assert len(requests) == 1
-    assert len(list((output / "episodes").glob("*.json"))) == 1
     initial = json.loads((output / "summary.json").read_text())["metrics"]
     assert initial["all"]["overall"]["hit@top10"] == 0
     assert initial["substrate"]["overall"]["hit@top1"] == 1
+    run_args[run_args.index("--mode") + 1] = "all"
+    assert run_benchmarks.main() == 0
+    assert len(requests) == 1
+    assert len(list((output / "episodes").glob("*.json"))) == 1
+    logged = capsys.readouterr().err.splitlines()
+    assert logged.count("tier2/example/1 tokens status=evaluated prompt_tokens=22 completion_tokens=13 total_tokens=35") == 1
 
     monkeypatch.setattr(sys, "argv", [
         "run_benchmarks.py", "score", "--output", str(output), "--mode", "substrate", "--top-k", "1", "3",

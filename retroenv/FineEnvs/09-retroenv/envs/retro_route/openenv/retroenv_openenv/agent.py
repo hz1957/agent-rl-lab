@@ -120,10 +120,10 @@ def _request(client: Any, config: AgentConfig, messages: list, tools: list) -> A
 
 
 def recorded(entry: dict[str, Any], message: Any) -> dict[str, Any]:
-    """The transcript form of an assistant turn: the entry sent back to the model, plus its thinking.
+    """Record the original assistant turn together with any provider-reported thinking.
 
     Providers return thinking beside the reply, as ``reasoning`` (OpenRouter) or ``reasoning_content``
-    (vLLM-style servers). It is kept out of the history the model is sent, which stays unchanged.
+    (vLLM-style servers). The runner stores it in the transcript.
     """
     thinking = getattr(message, "reasoning", None) or getattr(message, "reasoning_content", None)
     return {**entry, "reasoning": str(thinking)} if thinking else entry
@@ -237,15 +237,18 @@ def run_episode(
             "content": message.content or "",
             "tool_calls": [call.model_dump(exclude_none=True) for call in calls],
         }
-        messages.append(assistant)
+        replayed_calls = assistant["tool_calls"].copy()
+        messages.append({**assistant, "tool_calls": replayed_calls})
         transcript.append(recorded(assistant, message))
-        for call in calls:
+        for index, call in enumerate(calls):
             name = call.function.name
+            replay_arguments = call.function.arguments or "{}"
             try:
-                arguments = json.loads(call.function.arguments or "{}")
+                arguments = json.loads(replay_arguments)
                 if not isinstance(arguments, dict):
                     raise ValueError("arguments must be a JSON object")
             except ValueError as exc:
+                replay_arguments = "{}"
                 result: Any = {"error": f"invalid tool arguments: {exc}"}
                 errors.append(result["error"])
             else:
@@ -262,6 +265,12 @@ def run_episode(
                     if outcome.done and outcome.reward is not None:
                         score = result.get("score") if isinstance(result, dict) else None
                         final = {**(score or {}), "reward": float(outcome.reward)}
+            if replay_arguments != call.function.arguments:
+                # Preserve the raw call in the transcript and send valid JSON with the tool error.
+                replayed = replayed_calls[index]
+                replayed_calls[index] = {
+                    **replayed, "function": {**replayed["function"], "arguments": replay_arguments},
+                }
             content = result if isinstance(result, dict) else {"result": result}
             tool_message = {
                 "role": "tool",

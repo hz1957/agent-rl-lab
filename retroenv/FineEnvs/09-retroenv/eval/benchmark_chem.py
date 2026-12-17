@@ -38,6 +38,38 @@ COMMON_REAGENTS = {
     "Clc1nc(Cl)nc(Cl)n1",
 }
 
+_ALKALI_METALS = "Li,Na,K,Rb,Cs"
+_COMPACT_HYDRIDE = Chem.MolFromSmarts(f"[{_ALKALI_METALS};D0;H1;+0]")
+_NEUTRAL_SALT_BOND = Chem.MolFromSmarts(
+    f"[{_ALKALI_METALS};X1;+0]-[$([#1;X1;+0]),$([OX2;+0]),$([F,Cl,Br,I;X1;+0])]"
+)
+_CHARGED_SALT_BOND = Chem.MolFromSmarts(f"[{_ALKALI_METALS};D1;+1]~[-1,-2,-3]")
+
+
+def _dissociate_alkali_salts(mol: Chem.Mol) -> Chem.Mol:
+    hydrides = [index for (index,) in mol.GetSubstructMatches(_COMPACT_HYDRIDE)]
+    expanded = Chem.AddHs(mol, onlyOnAtoms=hydrides) if hydrides else mol
+    neutral_bonds = expanded.GetSubstructMatches(_NEUTRAL_SALT_BOND)
+    charged_bonds = [
+        (metal, anion)
+        for metal, anion in expanded.GetSubstructMatches(_CHARGED_SALT_BOND)
+        if expanded.GetAtomWithIdx(metal).GetTotalNumHs() == 0
+        and expanded.GetBondBetweenAtoms(metal, anion).GetBondType() in (Chem.BondType.SINGLE, Chem.BondType.DATIVE)
+    ]
+    if not neutral_bonds and not charged_bonds:
+        return mol
+
+    ions = Chem.RWMol(expanded)
+    for metal, anion in neutral_bonds:
+        ions.GetAtomWithIdx(metal).SetFormalCharge(1)
+        ligand = ions.GetAtomWithIdx(anion)
+        ligand.SetFormalCharge(ligand.GetFormalCharge() - 1)
+    for metal, anion in (*neutral_bonds, *charged_bonds):
+        ions.RemoveBond(metal, anion)
+    if Chem.SanitizeMol(ions, catchErrors=True) != Chem.SanitizeFlags.SANITIZE_NONE:
+        return mol
+    return ions
+
 
 @lru_cache(maxsize=16384)
 def canonical(smiles: str) -> str | None:
@@ -46,7 +78,7 @@ def canonical(smiles: str) -> str | None:
     try:
         with rdBase.BlockLogs():
             mol = Chem.MolFromSmiles(smiles)
-            return Chem.MolToSmiles(mol) if mol is not None else None
+            return Chem.MolToSmiles(_dissociate_alkali_salts(mol)) if mol is not None else None
     except Exception:
         return None
 
@@ -76,7 +108,15 @@ def same_molecule(left: str | None, right: str | None) -> bool:
 
 
 def components(values: list[str]) -> Species:
-    return frozenset(part.strip() for value in values for part in str(value).split(".") if part.strip())
+    species = set()
+    for value in values:
+        for part in str(value).split("."):
+            smiles = part.strip()
+            if not smiles:
+                continue
+            normalized = canonical(smiles) or smiles
+            species.update(normalized.split(".") if "." in normalized else (smiles,))
+    return frozenset(species)
 
 
 def covers(required: Species, predicted: Species) -> bool:

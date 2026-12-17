@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from openenv_helpers import server_url  # noqa: F401  (fixture)
 from retroenv_openenv import agent
 from retroenv_openenv.agent import normalize_arguments
-from retroenv_openenv.client import RetroEnvClient
+from retroenv_openenv.client import RetroEnvClient, ToolOutcome
 from test_server import SPLIT, STANDARD, STORE, _oracle
 
 
@@ -69,6 +69,33 @@ def test_rate_limits_sent_as_bad_requests_are_retried():
 
     assert agent._is_transient(BadRequestError("-20048"))
     assert not agent._is_transient(BadRequestError("invalid_value"))
+
+
+def test_malformed_tool_arguments_can_be_retried_with_valid_history():
+    malformed = '{"submission":'
+    submission = {"routes": []}
+    valid = json.dumps({"submission": submission})
+
+    class ValidatingLLM(ScriptedLLM):
+        def create(self, **request):
+            for message in request["messages"]:
+                for call in message.get("tool_calls", []):
+                    assert isinstance(json.loads(call["function"]["arguments"]), dict)
+            return super().create(**request)
+
+    llm = ValidatingLLM([("emit_routes", malformed), ("emit_routes", valid)])
+    env = SimpleNamespace(
+        openai_tools=lambda: [{"type": "function", "function": {"name": "emit_routes"}}],
+        call=lambda name, arguments: ToolOutcome(name, {}, done=True, reward=0.0),
+    )
+    result = agent.run_episode(llm, env, {"prompt": "Predict precursors"}, agent.AgentConfig("scripted", max_turns=2))
+
+    assert result["turns"] == 2
+    assert result["tool_calls"] == 1
+    assert result["submission"] == submission
+    assert not result["auto_emitted"]
+    assert result["errors"][0].startswith("invalid tool arguments")
+    assert result["transcript"][0]["tool_calls"][0]["function"]["arguments"] == malformed
 
 
 def test_episode_scores_through_the_server(server_url):

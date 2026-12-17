@@ -115,8 +115,10 @@ RetroNova scoring modes to the same ranked prediction.
   the scorer falls back to exact matching of the full reactant set.
 
 An alternative applies to the entry and product it describes. Both its final-step inputs and
-its leaf precursors can match. The scorer splits dotted SMILES, ignores duplicate components,
-and checks canonical SMILES, full InChIKey, then raw string equality for unparseable pairs.
+its leaf precursors can match. The scorer splits dotted SMILES and converts bonded alkali-metal
+hydrides, halides, oxygen salts, and explicitly charged alkali-metal ion pairs into separate ions.
+For example, `[NaH]` and `[H-].[Na+]` give the same components. The scorer ignores duplicate
+components and checks canonical SMILES, full InChIKey, then raw string equality for unparseable pairs.
 Candidates keep their submitted ranks. A question hits at K when one of its first K candidates
 matches a gold answer. The denominator is all selected questions, including those with missing,
 empty, or failed predictions.

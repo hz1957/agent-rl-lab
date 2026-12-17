@@ -64,6 +64,16 @@ def read_episode(output: Path, question: adapter.Question, *, legacy: bool = Fal
     return None
 
 
+def format_token_usage(episode: dict) -> str:
+    usage = episode["usage"]
+    prompt = usage["prompt_tokens"]
+    completion = usage["completion_tokens"]
+    return (
+        f"{episode['question']} tokens status={episode['status']} "
+        f"prompt_tokens={prompt} completion_tokens={completion} total_tokens={prompt + completion}"
+    )
+
+
 def report(output: Path, identity: dict, questions: list[adapter.Question], notes: list[dict], top_k: list[int]) -> dict:
     legacy = "prediction_format" not in identity
     rows_by_mode: dict[str, dict[str, list[dict]]] = {mode: {} for mode in identity["modes"]}
@@ -175,6 +185,7 @@ def run_benchmark(args: argparse.Namespace, questions: list[adapter.Question], n
             for mode in identity["modes"]:
                 score = adapter.score_question(question, mode, episode)
                 print(f"{question.key} {mode}: {score['status']}, rank={score['match_rank']}", file=sys.stderr)
+            print(format_token_usage(episode), file=sys.stderr, flush=True)
             if failed:
                 print("\n".join(errors), file=sys.stderr)
                 report(args.output, identity, questions, notes, args.top_k)
