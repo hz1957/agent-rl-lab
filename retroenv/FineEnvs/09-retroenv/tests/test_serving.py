@@ -142,3 +142,35 @@ def test_unknown_index_version_is_refused(prepared, tmp_path):
         db.execute("UPDATE meta SET value = '99' WHERE key = 'index_version'")
     with pytest.raises(ValueError, match="index version"):
         ServingIndex(copy)
+
+
+def test_the_all_corpus_is_rebuilt_from_reactions_and_matches_a_fresh_index(prepared):
+    root, _ = prepared
+    manifest = json.loads((FIXTURE_RELEASE / "manifest.json").read_text())
+    rules = LeakageRules.from_manifest(manifest)
+    reactions = FIXTURE_RELEASE / "library" / "reactions.jsonl.gz"
+    index = ServingIndex(root / "serving" / INDEX_FILE)
+    fresh = PrecedentIndex(iter_reactions(reactions), rules, corpus="all")
+    served = index.precedents(rules, reactions, corpus="all")
+    assert served.corpus == "all"
+    assert served.records == fresh.records
+    assert len(served.records) > len(index.precedents(rules).records)
+    with pytest.raises(ValueError, match="release's reactions"):
+        index.precedents(rules, corpus="all")
+
+
+def test_benchmark_load_honors_the_corpus(prepared):
+    root, _ = prepared
+    hidden = Benchmark.load(FIXTURE_RELEASE, corpus="all")
+    assert hidden.corpus == "all" and hidden.precedents.corpus == "all"
+    assert hidden.precedents.records == Benchmark.load(root, corpus="all").precedents.records
+    visible = Benchmark.load(root)
+    assert visible.corpus == "visible"
+    assert len(hidden.precedents.records) > len(visible.precedents.records)
+    hidden_session = hidden.session()
+    hidden_session.reset(hidden.store.tasks("test_id")[0], hidden.store.stock(STOCK_ID))
+    visible_session = visible.session()
+    visible_session.reset(visible.store.tasks("test_id")[0], visible.store.stock(STOCK_ID))
+    assert hidden_session.corpus == "all" and visible_session.corpus == "visible"
+    with pytest.raises(ValueError, match="unknown corpus"):
+        Benchmark.load(root, corpus="everything")

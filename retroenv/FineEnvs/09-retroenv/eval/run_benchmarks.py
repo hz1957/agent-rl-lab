@@ -12,8 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from retroenv.benchmark import load_benchmark
 from retroenv.chemistry import stable_hash
 from retroenv_openenv import agent
+from retroenv.retrieval import CORPORA
 
 from . import benchmark_adapter as adapter
 from .benchmark_chem import REAGENT_SOURCES
@@ -95,6 +97,7 @@ def report(output: Path, identity: dict, questions: list[adapter.Question], note
     summary = {
         "model": identity["model"], "steps": identity["steps"], "top_k": top_k,
         "max_candidates": identity.get("max_candidates"), "metrics": metrics, "data_notes": notes,
+        "benchmark_dir": identity.get("benchmark_dir"), "corpus": identity.get("corpus"),
     }
     write_json(output / "scores.json", scores)
     write_json(output / "summary.json", summary)
@@ -130,6 +133,15 @@ def run_benchmark(args: argparse.Namespace, questions: list[adapter.Question], n
     if not questions:
         raise ValueError("The selection has no benchmark questions.")
     max_candidates = max(args.top_k)
+    benchmark = None
+    if args.benchmark_dir is not None:
+        benchmark = load_benchmark(str(Path(args.benchmark_dir).resolve()), corpus=args.corpus)
+    pubchem_cache: dict = {}
+    if benchmark is not None:
+        from retroenv_openenv.config import _load_pubchem_cache
+
+        cache = os.getenv("RETROENV_PUBCHEM_CACHE") or None
+        pubchem_cache = _load_pubchem_cache(Path(cache) if cache else None)
 
     config = agent.AgentConfig(
         model=model, max_turns=args.max_turns, max_tokens=args.max_tokens,
@@ -142,6 +154,8 @@ def run_benchmark(args: argparse.Namespace, questions: list[adapter.Question], n
         "questions": [question.key for question in questions], "prediction_format": PREDICTION_FORMAT,
         "max_candidates": max_candidates, "provider": args.provider, "endpoint": endpoint, "model": model,
         "max_turns": args.max_turns, "max_tokens": args.max_tokens, "adapter_sha256": fingerprint,
+        "benchmark_dir": str(Path(args.benchmark_dir).resolve()) if args.benchmark_dir else None,
+        "corpus": args.corpus if benchmark is not None else None,
     }
     manifest = args.output / "identity.json"
     if manifest.exists():
@@ -166,7 +180,9 @@ def run_benchmark(args: argparse.Namespace, questions: list[adapter.Question], n
             previous = read_episode(args.output, question)
             if previous is not None and previous["status"] == "evaluated":
                 continue
-            environment = adapter.BenchmarkToolClient(question.target, max_candidates)
+            environment = adapter.BenchmarkToolClient(
+                question.target, max_candidates, benchmark=benchmark, pubchem_cache=pubchem_cache
+            )
             result = agent.run_episode(
                 llm, environment, {"prompt": adapter.question_prompt(question.target, max_candidates)}, config,
                 system_prompt=adapter.BENCHMARK_PROMPT,
@@ -229,6 +245,11 @@ def parse_args() -> argparse.Namespace:
     run.add_argument("--direct", action="store_true", help="Add only the model endpoint hostname to NO_PROXY for this run.")
     run.add_argument("--max-turns", type=positive_int, default=16)
     run.add_argument("--max-tokens", type=positive_int, default=4096)
+    run.add_argument("--benchmark-dir", type=Path, help="Release directory whose library, stock and PubChem cache tools use.")
+    run.add_argument(
+        "--corpus", choices=CORPORA, default="all",
+        help="Reaction corpus exposed by tools: train-visible or all (default all for benchmarking).",
+    )
     return parser.parse_args()
 
 

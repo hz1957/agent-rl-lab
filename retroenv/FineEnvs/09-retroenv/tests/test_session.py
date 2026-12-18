@@ -137,3 +137,32 @@ def test_a_shaped_training_reward_rides_beside_the_grade_and_never_breaks_an_epi
     score = s.emit_routes(reference)["score"]
     assert score["valid"] and "shaped_reward_error" in score and "shaped_reward" not in score
     environment._shaped_scorer.cache_clear()
+
+
+def test_the_all_corpus_exposes_held_out_reactions_and_labels_the_scope(library):
+    hidden = rows((ESTER, ("CCO", "CC(=O)O")), visible=False)
+    index = PrecedentIndex(hidden, LeakageRules(), corpus="all")
+    s = RetroRouteSession(library=library, precedent_index=index, corpus="all")
+    s.reset(make_task(), STOCK)
+    search = s.reaction_precedent_search(ESTER)
+    assert search["returned"] == 1 and "held-out" in search["visibility"]
+    checked = s.validate_disconnection(ESTER, ["CCO", "CC(=O)O"])
+    assert checked["support"] == "known_precedent" and "full-corpus" in checked["note"]
+    assert s.reaction_conditions_search(ESTER)["source"] == "full-corpus analogues"
+    from retroenv.tools import openai_tools
+
+    assert "train-visible" not in json.dumps(openai_tools("full", "all"))
+    assert "full-corpus" in json.dumps(openai_tools("full", "all"))
+
+
+def test_a_session_corpus_must_match_its_precedent_index(library):
+    import pytest
+
+    with pytest.raises(ValueError, match="does not match"):
+        RetroRouteSession(
+            library=library,
+            precedent_index=PrecedentIndex(rows((ESTER, ("CCO", "CC(=O)O"))), LeakageRules(), corpus="all"),
+            corpus="visible",
+        )
+    with pytest.raises(ValueError, match="unknown corpus"):
+        PrecedentIndex((), LeakageRules(), corpus="everything")

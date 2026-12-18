@@ -15,6 +15,19 @@ from .chemistry import canonicalize_smiles
 from .leakage import Key, LeakageRules, molecule_keys, reaction_key, task_keys, task_molecules
 from .models import RetroTask
 
+CORPORA = ("visible", "all")
+VISIBILITY_TEXT = {
+    "visible": "train-visible corpus reactions only",
+    "all": "entire corpus, including held-out reactions (evaluation scope)",
+}
+
+
+def check_corpus(corpus: str) -> str:
+    if corpus not in CORPORA:
+        raise ValueError(f"unknown corpus {corpus!r}; expected one of {CORPORA}")
+    return corpus
+
+
 CLASS_SMARTS = {
     "alcohol": "[OX2H][CX4]",
     "amine": "[NX3;H1,H2;!$(NC=O)]",
@@ -49,11 +62,17 @@ class PrecedentIndex:
     evaluation never offers.
     """
 
-    def __init__(self, reactions: Iterable[dict[str, Any]], rules: LeakageRules | None = None):
+    def __init__(
+        self,
+        reactions: Iterable[dict[str, Any]],
+        rules: LeakageRules | None = None,
+        corpus: str = "visible",
+    ):
         self.rules = rules or LeakageRules()
+        corpus = check_corpus(corpus)
         records = []
         for row in reactions:
-            if not row.get("visible", True):
+            if corpus == "visible" and not row.get("visible", True):
                 continue
             product = row["product_smiles"]
             reactants = tuple(row["reactant_smiles"])
@@ -70,21 +89,30 @@ class PrecedentIndex:
                 )
             )
         generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
-        self._finish(tuple(records), [generator.GetFingerprint(Chem.MolFromSmiles(r.product)) for r in records])
+        self._finish(
+            tuple(records),
+            [generator.GetFingerprint(Chem.MolFromSmiles(r.product)) for r in records],
+            corpus,
+        )
 
     @classmethod
     def from_records(
-        cls, records: Iterable[Precedent], fingerprints: Iterable[Any], rules: LeakageRules | None = None
+        cls,
+        records: Iterable[Precedent],
+        fingerprints: Iterable[Any],
+        rules: LeakageRules | None = None,
+        corpus: str = "visible",
     ) -> "PrecedentIndex":
         """Rebuild from a serving index: the records and fingerprints ``__init__`` would compute."""
         index = cls.__new__(cls)
         index.rules = rules or LeakageRules()
-        index._finish(tuple(records), list(fingerprints))
+        index._finish(tuple(records), list(fingerprints), corpus)
         return index
 
-    def _finish(self, records: tuple[Precedent, ...], fingerprints: list[Any]) -> None:
+    def _finish(self, records: tuple[Precedent, ...], fingerprints: list[Any], corpus: str) -> None:
         if len(records) != len(fingerprints):
             raise ValueError(f"{len(records)} precedents but {len(fingerprints)} fingerprints")
+        self.corpus = check_corpus(corpus)
         self.records = records
         self._generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
         self._fingerprints = fingerprints
@@ -154,7 +182,7 @@ class PrecedentIndex:
             "results": results,
             "returned": len(results),
             "truncated": len(order) > limit,
-            "visibility": "train-visible corpus reactions only",
+            "visibility": VISIBILITY_TEXT[self.corpus],
         }
 
 

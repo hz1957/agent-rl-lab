@@ -13,7 +13,7 @@ from .chemistry import inspect_molecule as inspect_with_rdkit
 from .classes import CONSTRAINABLE_CLASSES, classify_step
 from .models import RetroTask
 from .reactions import ReactionLibrary, StepKey, free_key
-from .retrieval import PrecedentIndex, StockIndex, cached_stock_index, molecule_lookup
+from .retrieval import PrecedentIndex, StockIndex, cached_stock_index, check_corpus, molecule_lookup
 from .tools import tool_names
 from .verifier import RouteVerifier
 
@@ -85,17 +85,25 @@ class RetroRouteSession:
         max_search_results: int = 20,
         pubchem_cache: dict[str, dict[str, Any]] | None = None,
         toolset: str = "full",
+        corpus: str = "visible",
     ):
         if max_tool_calls < 1:
             raise ValueError("max_tool_calls must be positive")
+        self.corpus = check_corpus(corpus)
+        if precedent_index is None:
+            precedent_index = PrecedentIndex((), corpus=self.corpus)
+        elif precedent_index.corpus != self.corpus:
+            raise ValueError(
+                f"session corpus {self.corpus!r} does not match precedent index corpus {precedent_index.corpus!r}"
+            )
         self.toolset = toolset
         self.tool_names = tool_names(toolset)
         self.max_tool_calls = max_tool_calls
         self.max_search_results = max_search_results
         self.verifier = RouteVerifier(library)
-        # validate_disconnection must only know train-visible evidence.
+        # validate_disconnection must only know the configured corpus.
         self.tool_library = tool_library or library
-        self.precedent_index = precedent_index or PrecedentIndex(())
+        self.precedent_index = precedent_index
         self.pubchem_cache = pubchem_cache or {}
         self.task: RetroTask | None = None
         self.stock: frozenset[str] = frozenset()
@@ -176,14 +184,14 @@ class RetroRouteSession:
     def reaction_precedent_search(
         self, product_smiles: str = "", reaction_class: str = "", limit: int = 10
     ) -> dict[str, Any]:
-        """Capped analogues from the train-visible reaction corpus."""
+        """Capped analogues from the configured reaction corpus."""
         blocked = self._consume("reaction_precedent_search")
         if blocked:
             return blocked
         return self._search(product_smiles, reaction_class, limit)
 
     def validate_disconnection(self, product_smiles: str, reactants: Iterable[str] | str) -> dict[str, Any]:
-        """Check one proposed cut against train-visible reactions and templates."""
+        """Check one proposed cut against the configured reactions and templates."""
         blocked = self._consume("validate_disconnection")
         if blocked:
             return blocked
@@ -201,7 +209,11 @@ class RetroRouteSession:
             result["error"] = support.error
         if support.product:
             result["reaction_class"] = classify_step(support.product, support.reactants).name
-        result["note"] = "train-visible evidence only; the final verifier uses a larger frozen library"
+        result["note"] = (
+            "train-visible evidence only; the final verifier uses a larger frozen library"
+            if self.corpus == "visible"
+            else "full-corpus evidence (evaluation scope); the final verifier uses the frozen library"
+        )
         return result
 
     def reaction_class_lookup(self, product_smiles: str, reactants: Iterable[str] | str) -> dict[str, Any]:
@@ -225,7 +237,7 @@ class RetroRouteSession:
     def reaction_conditions_search(
         self, product_smiles: str = "", reactants: Iterable[str] | str = (), reaction_class: str = "", limit: int = 5
     ) -> dict[str, Any]:
-        """Reagent sets reported for train-visible analogues of a cut or product."""
+        """Reagent sets reported for analogues of a cut or product in the configured corpus."""
         blocked = self._consume("reaction_conditions_search")
         if blocked:
             return blocked
@@ -247,11 +259,11 @@ class RetroRouteSession:
                 }
                 for row in result.get("results", [])
             ],
-            "source": "train-visible analogues",
+            "source": "train-visible analogues" if self.corpus == "visible" else "full-corpus analogues",
         }
 
     def search_literature(self, product_smiles: str = "", reaction_class: str = "", limit: int = 5) -> dict[str, Any]:
-        """Patent identifiers attached to train-visible analogues; no live web access."""
+        """Patent identifiers attached to analogues in the configured corpus; no live web access."""
         blocked = self._consume("search_literature")
         if blocked:
             return blocked

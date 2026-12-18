@@ -244,3 +244,81 @@ def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, mo
     metrics = json.loads((output / "summary.json").read_text())["metrics"]
     assert list(metrics) == ["substrate"]
     assert metrics["substrate"]["overall"]["hit@top3"] == 1
+
+
+def test_benchmark_client_exposes_the_release_tools_and_corpus():
+    from conftest import FIXTURE_RELEASE
+    from retroenv.benchmark import Benchmark
+
+    benchmark = Benchmark.load(FIXTURE_RELEASE, corpus="all")
+    client = adapter.BenchmarkToolClient("CCO", 3, benchmark=benchmark)
+    tools = client.openai_tools()
+    names = [tool["function"]["name"] for tool in tools]
+    assert names == list(adapter.BENCHMARK_TOOLS)
+    assert client.corpus == "all" and client.session.corpus == "all"
+    descriptions = json.dumps(tools)
+    assert "train-visible" not in descriptions and "full-corpus" in descriptions
+    outcome = client.call("stock_retrieve", {"query": "CCO", "mode": "exact"})
+    assert outcome.error is not None
+
+
+def test_benchmark_client_without_a_release_keeps_the_three_basic_tools():
+    client = adapter.BenchmarkToolClient("CCO", 3)
+    names = [tool["function"]["name"] for tool in client.openai_tools()]
+    assert names == ["inspect_molecule", "pubchem_lookup", "reaction_class_lookup", "emit_routes"]
+    assert client.call("stock_retrieve", {"query": "CCO"}) .error is not None
+
+
+def test_cli_records_the_release_corpus_and_exposes_its_tools(tmp_path, monkeypatch):
+    from conftest import FIXTURE_RELEASE
+
+    benchmark_file = fixture_file(tmp_path)
+    output = tmp_path / "run"
+    seen = []
+
+    def create(**request):
+        seen.append(request)
+        return ChatCompletion.model_validate({
+            "id": "test", "object": "chat.completion", "created": 1, "model": "stub",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            "choices": [{
+                "index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "tool_calls": [{
+                        "id": "terminal", "type": "function", "function": {
+                            "name": "emit_routes",
+                            "arguments": json.dumps({"submission": {"routes": [tree(["O", "C=C"])]}}),
+                        },
+                    }],
+                },
+            }],
+        })
+
+    class Client:
+        chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: Client())
+    monkeypatch.setattr(run_benchmarks, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("RETROENV_MODEL_API_KEY", "test")
+    monkeypatch.setattr(sys, "argv", [
+        "run_benchmarks.py", "run", "--benchmark", str(benchmark_file), "--mode", "all",
+        "--model", "stub", "--endpoint", "https://example.test/v1", "--output", str(output),
+        "--benchmark-dir", str(FIXTURE_RELEASE), "--corpus", "all",
+    ])
+    assert run_benchmarks.main() == 0
+    identity = json.loads((output / "identity.json").read_text())
+    assert identity["corpus"] == "all"
+    assert identity["benchmark_dir"] == str(FIXTURE_RELEASE.resolve())
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["corpus"] == "all"
+    assert summary["benchmark_dir"] == str(FIXTURE_RELEASE.resolve())
+    tools = seen[0]["tools"]
+    names = [tool["function"]["name"] for tool in tools]
+    assert "stock_retrieve" not in names and "reaction_precedent_search" in names
+    assert len(names) == 6
+    assert "train-visible" not in json.dumps(tools)

@@ -30,7 +30,7 @@ from rdkit import DataStructs
 from .leakage import LeakageRules
 from .models import RetroTask
 from .reactions import iter_reactions
-from .retrieval import Precedent, PrecedentIndex, StockIndex, register_stock_index
+from .retrieval import Precedent, PrecedentIndex, StockIndex, check_corpus, register_stock_index
 from .store import load_stock
 
 INDEX_VERSION = 1
@@ -261,8 +261,19 @@ class ServingIndex:
             (smiles for smiles, _ in rows), (DataStructs.ExplicitBitVect(blob) for _, blob in rows)
         )
 
-    def precedents(self, rules: LeakageRules, reactions: Path | None = None) -> PrecedentIndex:
-        """Stored precedents, or a rebuild from the release's reactions when RDKit differs."""
+    def precedents(
+        self, rules: LeakageRules, reactions: Path | None = None, corpus: str = "visible"
+    ) -> PrecedentIndex:
+        """Stored precedents, or a rebuild from the release's reactions when RDKit differs.
+
+        The index stores train-visible precedents only, so the ``all`` corpus is always
+        rebuilt from the release's reactions.
+        """
+        corpus = check_corpus(corpus)
+        if corpus == "all":
+            if reactions is None:
+                raise ValueError("the 'all' corpus needs the release's reactions to rebuild precedents")
+            return PrecedentIndex(iter_reactions(reactions), rules, corpus="all")
         if not self.rdkit_matches:
             if reactions is None:
                 raise ValueError("RDKit differs from the index; pass the release's reactions to rebuild precedents")

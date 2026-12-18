@@ -205,15 +205,28 @@ def tool_names(toolset: str = "full") -> tuple[str, ...]:
         raise ValueError(f"unknown toolset {toolset!r}; choose one of {sorted(TOOLSETS)}") from None
 
 
-def openai_tools(toolset: str = "full") -> list[dict[str, Any]]:
+def _scope_description(description: str, corpus: str) -> str:
+    if corpus == "visible":
+        return description
+    if corpus == "all":
+        return description.replace("train-visible", "full-corpus")
+    raise ValueError(f"unknown corpus {corpus!r}; choose one of ('visible', 'all')")
+
+
+def openai_tools(toolset: str = "full", corpus: str = "visible") -> list[dict[str, Any]]:
     """OpenAI function-calling definitions for the tools in ``toolset``."""
     names = set(tool_names(toolset))
-    return [copy.deepcopy(tool) for tool in TOOLS if tool["function"]["name"] in names]
+    tools = [copy.deepcopy(tool) for tool in TOOLS if tool["function"]["name"] in names]
+    for tool in tools:
+        tool["function"]["description"] = _scope_description(tool["function"]["description"], corpus)
+    return tools
 
 
-def tool_spec(name: str) -> dict[str, Any]:
+def tool_spec(name: str, corpus: str = "visible") -> dict[str, Any]:
     """The ``{"name", "description", "parameters"}`` block of one tool."""
     for tool in TOOLS:
         if tool["function"]["name"] == name:
-            return copy.deepcopy(tool["function"])
+            spec = copy.deepcopy(tool["function"])
+            spec["description"] = _scope_description(spec["description"], corpus)
+            return spec
     raise KeyError(f"unknown tool {name!r}")

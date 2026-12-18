@@ -20,6 +20,14 @@ from .benchmark_chem import Species
 Mode = Literal["all", "substrate"]
 MODES: tuple[Mode, ...] = ("all", "substrate")
 DEFAULT_TOP_K = (1, 3, 5, 10)
+BENCHMARK_TOOLS = (
+    "inspect_molecule",
+    "pubchem_lookup",
+    "reaction_precedent_search",
+    "validate_disconnection",
+    "reaction_class_lookup",
+    "emit_routes",
+)
 
 
 @dataclass(frozen=True)
@@ -259,8 +267,8 @@ def hit_metrics(rows: list[dict], top_k: list[int]) -> dict[str, Any]:
 
 
 BENCHMARK_PROMPT = (
-    "You are a one-step retrosynthesis agent. Use molecule inspection and reaction classification "
-    "as needed. Submit ranked predictions by calling emit_routes, with the most likely prediction "
+    "You are a one-step retrosynthesis agent. Use the available molecule and reaction-corpus "
+    "tools as needed. Submit ranked predictions by calling emit_routes, with the most likely prediction "
     "first. Each prediction is a molecule/reaction tree with the target root, one reaction, and its "
     "precursor molecules. Set in_stock to false. You have at most {max_turns} turns. "
     "Reserve your last turn for emit_routes. Pass submission as a JSON object."
@@ -278,24 +286,45 @@ def question_prompt(target: str, top_k: int) -> str:
 class BenchmarkToolClient:
     """Expose the existing molecule tools and capture ranked submissions for offline scoring."""
 
-    def __init__(self, target: str, top_k: int):
-        self.session = RetroRouteSession(library=ReactionLibrary((), {}, ()))
+    def __init__(
+        self,
+        target: str,
+        top_k: int,
+        *,
+        benchmark: Any = None,
+        stock_id: str | None = None,
+        pubchem_cache: dict[str, dict[str, Any]] | None = None,
+        max_tool_calls: int = 32,
+    ):
+        self.benchmark = benchmark
+        self.corpus = benchmark.corpus if benchmark is not None else "visible"
+        if benchmark is None:
+            self.session = RetroRouteSession(library=ReactionLibrary((), {}, ()))
+            stock: Any = ()
+            stock_id = "none"
+        else:
+            self.session = benchmark.session(
+                max_tool_calls=max_tool_calls, pubchem_cache=pubchem_cache, toolset="full"
+            )
+            available = benchmark.store.stock_ids()
+            if stock_id is None:
+                stock_id = available[0] if available else "none"
+            stock = benchmark.store.stock(stock_id) if stock_id in available else ()
         self.submission: Any = None
         task = RetroTask(
-            task_id="benchmark", target_smiles=target, stock_id="none", split="benchmark",
+            task_id="benchmark", target_smiles=target, stock_id=stock_id, split="benchmark",
             max_depth=1, reference_routes=(),
         )
-        self.session.reset(task, ())
-        self.handlers = {
-            "inspect_molecule": self.session.inspect_molecule,
-            "pubchem_lookup": self.session.pubchem_lookup,
-            "reaction_class_lookup": self.session.reaction_class_lookup,
-        }
+        self.session.reset(task, stock)
+        names = BENCHMARK_TOOLS if benchmark is not None else (
+            "inspect_molecule", "pubchem_lookup", "reaction_class_lookup"
+        )
+        self.handlers = {name: getattr(self.session, name) for name in names if name != "emit_routes"}
         self.top_k = top_k
 
     def openai_tools(self) -> list[dict[str, Any]]:
-        tools = [{"type": "function", "function": tool_spec(name)} for name in self.handlers]
-        emit = tool_spec("emit_routes")
+        tools = [{"type": "function", "function": tool_spec(name, self.corpus)} for name in self.handlers]
+        emit = tool_spec("emit_routes", self.corpus)
         emit["parameters"]["properties"]["submission"]["properties"]["routes"]["maxItems"] = self.top_k
         return [*tools, {"type": "function", "function": emit}]
 

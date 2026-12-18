@@ -29,7 +29,7 @@ from .environment import RetroRouteSession
 from .evalsets import EvalsetStore, load_evalset
 from .leakage import LeakageRules
 from .reactions import DEFAULT_MIN_COUNT, ReactionLibrary, iter_reactions
-from .retrieval import PrecedentIndex
+from .retrieval import PrecedentIndex, check_corpus
 from .serving import INDEX_FILE, ServingIndex
 from .store import TaskStore
 
@@ -43,9 +43,11 @@ class Benchmark:
     library: ReactionLibrary
     tool_library: ReactionLibrary
     precedents: PrecedentIndex
+    corpus: str = "visible"
 
     @classmethod
-    def load(cls, root: str | Path) -> "Benchmark":
+    def load(cls, root: str | Path, corpus: str = "visible") -> "Benchmark":
+        corpus = check_corpus(corpus)
         root = Path(root)
         manifest_path = root / "manifest.json"
         manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
@@ -60,9 +62,11 @@ class Benchmark:
             reagents,
             min_count=min_count,
         )
+        tool_rows = rows if corpus == "all" else [row for row in rows if row["visible"]]
+        templates = "templates.json" if corpus == "all" else "templates-visible.json"
         tool_library = ReactionLibrary(
-            ((row["product"], tuple(row["reactants"])) for row in rows if row["visible"]),
-            json.loads((library_dir / "templates-visible.json").read_text()),
+            ((row["product"], tuple(row["reactants"])) for row in tool_rows),
+            json.loads((library_dir / templates).read_text()),
             reagents,
             min_count=min_count,
         )
@@ -70,10 +74,10 @@ class Benchmark:
         if index_path.exists():
             index = ServingIndex(index_path)
             store: Any = index.task_store()
-            precedents = index.precedents(rules, library_dir / "reactions.jsonl.gz")
+            precedents = index.precedents(rules, library_dir / "reactions.jsonl.gz", corpus=corpus)
         else:
             store = TaskStore(root / "tasks-private", root / "stocks")
-            precedents = PrecedentIndex(rows, rules)
+            precedents = PrecedentIndex(rows, rules, corpus=corpus)
         evalsets = [load_evalset(path) for path in sorted((root / "evalsets").glob("*.json"))]
         if evalsets:
             store = EvalsetStore(store, evalsets)
@@ -85,15 +89,20 @@ class Benchmark:
             library=library,
             tool_library=tool_library,
             precedents=precedents,
+            corpus=corpus,
         )
 
     def session(self, **kwargs: Any) -> RetroRouteSession:
         return RetroRouteSession(
-            library=self.library, tool_library=self.tool_library, precedent_index=self.precedents, **kwargs
+            library=self.library,
+            tool_library=self.tool_library,
+            precedent_index=self.precedents,
+            corpus=self.corpus,
+            **kwargs,
         )
 
 
 @lru_cache(maxsize=4)
-def load_benchmark(root: str) -> Benchmark:
+def load_benchmark(root: str, corpus: str = "visible") -> Benchmark:
     """Process-wide cache; a release directory is immutable once built."""
-    return Benchmark.load(root)
+    return Benchmark.load(root, corpus=corpus)
