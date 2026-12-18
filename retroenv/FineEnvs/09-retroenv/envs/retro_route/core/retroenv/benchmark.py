@@ -14,6 +14,9 @@ A prepared directory may add two things beside the release files (see ``serving`
 
     serving/serving.sqlite        the serving index; when present, tasks, stock and
                                   precedents load from it instead of being recomputed
+    serving/precedents-all.sqlite optional full-corpus precedents for ``corpus="all"``;
+                                  when present, runs with that corpus read it instead of
+                                  fingerprinting every reaction at startup
     evalsets/<name>.json          frozen evaluation sets, each served as a split
 """
 
@@ -30,7 +33,7 @@ from .evalsets import EvalsetStore, load_evalset
 from .leakage import LeakageRules
 from .reactions import DEFAULT_MIN_COUNT, ReactionLibrary, iter_reactions
 from .retrieval import PrecedentIndex, check_corpus
-from .serving import INDEX_FILE, ServingIndex
+from .serving import ALL_PRECEDENTS_FILE, INDEX_FILE, AllPrecedentsIndex, ServingIndex
 from .store import TaskStore
 
 
@@ -70,14 +73,25 @@ class Benchmark:
             reagents,
             min_count=min_count,
         )
+        reactions = library_dir / "reactions.jsonl.gz"
         index_path = root / "serving" / INDEX_FILE
+        all_path = root / "serving" / ALL_PRECEDENTS_FILE
+        all_artifact = AllPrecedentsIndex(all_path) if corpus == "all" and all_path.exists() else None
         if index_path.exists():
             index = ServingIndex(index_path)
             store: Any = index.task_store()
-            precedents = index.precedents(rules, library_dir / "reactions.jsonl.gz", corpus=corpus)
+            precedents = (
+                all_artifact.precedents(rules, reactions)
+                if all_artifact is not None
+                else index.precedents(rules, reactions, corpus=corpus)
+            )
         else:
             store = TaskStore(root / "tasks-private", root / "stocks")
-            precedents = PrecedentIndex(rows, rules, corpus=corpus)
+            precedents = (
+                all_artifact.precedents(rules, reactions)
+                if all_artifact is not None
+                else PrecedentIndex(rows, rules, corpus=corpus)
+            )
         evalsets = [load_evalset(path) for path in sorted((root / "evalsets").glob("*.json"))]
         if evalsets:
             store = EvalsetStore(store, evalsets)

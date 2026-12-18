@@ -35,9 +35,10 @@ from .store import load_stock
 
 INDEX_VERSION = 1
 INDEX_FILE = "serving.sqlite"
+ALL_PRECEDENTS_FILE = "precedents-all.sqlite"
 TASK_CACHE = 4096
 
-_SCHEMA = """
+_META_SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE tasks (
     split TEXT NOT NULL,
@@ -59,6 +60,9 @@ CREATE TABLE stock (
     fingerprint BLOB NOT NULL,
     PRIMARY KEY (stock_id, position)
 );
+"""
+
+_PRECEDENTS_SCHEMA = """
 CREATE TABLE precedents (
     position INTEGER PRIMARY KEY,
     product TEXT NOT NULL,
@@ -70,6 +74,8 @@ CREATE TABLE precedents (
     fingerprint BLOB NOT NULL
 );
 """
+
+_SCHEMA = _META_SCHEMA + _PRECEDENTS_SCHEMA
 
 
 def sha256_file(path: str | Path) -> str:
@@ -116,6 +122,64 @@ def build_index(release: str | Path, output: str | Path) -> dict[str, Any]:
     if (described["splits"], described["stocks"], described["precedents"]) != (splits, stocks, precedents):
         raise RuntimeError(f"{target} does not read back what was written")
     return described
+
+
+def build_all_precedents(release: str | Path, output: str | Path) -> dict[str, Any]:
+    """Write ``output/precedents-all.sqlite``, the full-corpus precedents, and describe it.
+
+    ``serving.sqlite`` stores train-visible precedents only; a ``corpus="all"`` run would
+    otherwise fingerprint the whole reaction corpus at every process start. This separate
+    artifact holds that full corpus so such runs read it back instead.
+    """
+    release, output = Path(release), Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / ALL_PRECEDENTS_FILE
+    partial = target.with_suffix(".partial")
+    partial.unlink(missing_ok=True)
+    manifest = json.loads((release / "manifest.json").read_text())
+    rules = LeakageRules.from_manifest(manifest)
+
+    db = sqlite3.connect(partial)
+    try:
+        db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + _META_SCHEMA + _PRECEDENTS_SCHEMA)
+        precedents = _write_precedents(
+            db, release / "library" / "reactions.jsonl.gz", rules, corpus="all"
+        )
+        meta = {
+            "index_version": str(INDEX_VERSION),
+            "rdkit_version": rdkit.__version__,
+            "corpus": "all",
+            "release_manifest_sha256": sha256_file(release / "manifest.json"),
+        }
+        checksums = release / "checksums.json"
+        if checksums.exists():
+            meta["release_checksums_sha256"] = sha256_file(checksums)
+        db.executemany("INSERT INTO meta VALUES (?, ?)", sorted(meta.items()))
+        db.commit()
+        db.execute("VACUUM")
+    finally:
+        db.close()
+    partial.replace(target)
+    described = describe_all_precedents(target)
+    if described["precedents"] != precedents:
+        raise RuntimeError(f"{target} does not read back what was written")
+    return described
+
+
+def describe_all_precedents(path: str | Path) -> dict[str, Any]:
+    """Size, digest, versions and contents of an existing all-corpus precedents artifact."""
+    path = Path(path)
+    artifact = AllPrecedentsIndex(path)
+    return {
+        "path": ALL_PRECEDENTS_FILE,
+        "size": path.stat().st_size,
+        "sha256": sha256_file(path),
+        "index_version": int(artifact.meta["index_version"]),
+        "rdkit_version": artifact.meta["rdkit_version"],
+        "corpus": artifact.meta.get("corpus", "all"),
+        "release_checksums_sha256": artifact.meta.get("release_checksums_sha256"),
+        "precedents": artifact._db().execute("SELECT COUNT(*) FROM precedents").fetchone()[0],
+    }
 
 
 def describe_index(path: str | Path) -> dict[str, Any]:
@@ -196,8 +260,8 @@ def _write_stocks(db: sqlite3.Connection, stocks_dir: Path) -> dict[str, int]:
     return stocks
 
 
-def _write_precedents(db: sqlite3.Connection, reactions: Path, rules: LeakageRules) -> int:
-    index = PrecedentIndex(iter_reactions(reactions), rules)
+def _write_precedents(db: sqlite3.Connection, reactions: Path, rules: LeakageRules, corpus: str = "visible") -> int:
+    index = PrecedentIndex(iter_reactions(reactions), rules, corpus=corpus)
     db.executemany(
         "INSERT INTO precedents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
@@ -217,13 +281,33 @@ def _write_precedents(db: sqlite3.Connection, reactions: Path, rules: LeakageRul
     return len(index.records)
 
 
-class ServingIndex:
-    """Read-only access to ``serving.sqlite``; one connection per thread."""
+def _read_precedents(db: sqlite3.Connection, rules: LeakageRules, corpus: str) -> PrecedentIndex:
+    records, fingerprints = [], []
+    for product, reactants, reaction_class, reagents, patents, keys, blob in db.execute(
+        "SELECT product, reactants, reaction_class, reagents, patents, keys, fingerprint "
+        "FROM precedents ORDER BY position"
+    ):
+        records.append(
+            Precedent(
+                product=product,
+                reactants=tuple(json.loads(reactants)),
+                reaction_class=reaction_class,
+                reagents=tuple(json.loads(reagents)),
+                patents=tuple(json.loads(patents)),
+                keys=frozenset((kind, value) for kind, value in json.loads(keys)),
+            )
+        )
+        fingerprints.append(DataStructs.ExplicitBitVect(blob))
+    return PrecedentIndex.from_records(records, fingerprints, rules, corpus=corpus)
 
-    def __init__(self, path: str | Path):
+
+class _SqliteArtifact:
+    """Read-only access to one immutable sqlite artifact; one connection per thread."""
+
+    def __init__(self, path: str | Path, label: str = "serving index"):
         self.path = Path(path)
         if not self.path.exists():
-            raise FileNotFoundError(f"serving index not found: {self.path}")
+            raise FileNotFoundError(f"{label} not found: {self.path}")
         self._local = threading.local()
         self.meta = dict(self._db().execute("SELECT key, value FROM meta"))
         if int(self.meta.get("index_version", 0)) != INDEX_VERSION:
@@ -241,6 +325,10 @@ class ServingIndex:
     def rdkit_matches(self) -> bool:
         """Whether this process can trust the stored fingerprints, canonical SMILES and keys."""
         return self.meta.get("rdkit_version") == rdkit.__version__
+
+
+class ServingIndex(_SqliteArtifact):
+    """Read-only access to ``serving.sqlite``; one connection per thread."""
 
     def stock_smiles(self, stock_id: str) -> list[str]:
         rows = self._db().execute("SELECT smiles FROM stock WHERE stock_id = ? ORDER BY position", (stock_id,))
@@ -278,26 +366,27 @@ class ServingIndex:
             if reactions is None:
                 raise ValueError("RDKit differs from the index; pass the release's reactions to rebuild precedents")
             return PrecedentIndex(iter_reactions(reactions), rules)
-        records, fingerprints = [], []
-        for product, reactants, reaction_class, reagents, patents, keys, blob in self._db().execute(
-            "SELECT product, reactants, reaction_class, reagents, patents, keys, fingerprint "
-            "FROM precedents ORDER BY position"
-        ):
-            records.append(
-                Precedent(
-                    product=product,
-                    reactants=tuple(json.loads(reactants)),
-                    reaction_class=reaction_class,
-                    reagents=tuple(json.loads(reagents)),
-                    patents=tuple(json.loads(patents)),
-                    keys=frozenset((kind, value) for kind, value in json.loads(keys)),
-                )
-            )
-            fingerprints.append(DataStructs.ExplicitBitVect(blob))
-        return PrecedentIndex.from_records(records, fingerprints, rules)
+        return _read_precedents(self._db(), rules, corpus="visible")
 
     def task_store(self) -> "SqliteTaskStore":
         return SqliteTaskStore(self)
+
+
+class AllPrecedentsIndex(_SqliteArtifact):
+    """Read-only access to ``precedents-all.sqlite``, the full-corpus precedents."""
+
+    def __init__(self, path: str | Path):
+        super().__init__(path, label="all-corpus precedents artifact")
+        if self.meta.get("corpus", "all") != "all":
+            raise ValueError(f"{self.path} holds corpus {self.meta.get('corpus')!r}, expected 'all'")
+
+    def precedents(self, rules: LeakageRules, reactions: Path | None = None) -> PrecedentIndex:
+        """Stored all-corpus precedents, or a rebuild from the release's reactions."""
+        if not self.rdkit_matches:
+            if reactions is None:
+                raise ValueError("RDKit differs from the artifact; pass the release's reactions to rebuild precedents")
+            return PrecedentIndex(iter_reactions(reactions), rules, corpus="all")
+        return _read_precedents(self._db(), rules, corpus="all")
 
 
 class TaskList(Sequence):

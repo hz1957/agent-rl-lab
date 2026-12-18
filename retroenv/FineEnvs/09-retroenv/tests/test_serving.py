@@ -12,7 +12,15 @@ from retroenv.benchmark import Benchmark
 from retroenv.leakage import LeakageRules
 from retroenv.reactions import iter_reactions
 from retroenv.retrieval import PrecedentIndex, StockIndex
-from retroenv.serving import INDEX_FILE, ServingIndex, build_index
+from retroenv.serving import (
+    ALL_PRECEDENTS_FILE,
+    INDEX_FILE,
+    AllPrecedentsIndex,
+    ServingIndex,
+    build_all_precedents,
+    build_index,
+    describe_all_precedents,
+)
 from retroenv.store import TaskStore, load_stock
 from retroenv.verifier import RouteVerifier, known_routes_submission
 
@@ -32,6 +40,12 @@ def prepared(tmp_path_factory):
 def index(prepared):
     root, _ = prepared
     return ServingIndex(root / "serving" / INDEX_FILE)
+
+
+@pytest.fixture(scope="module")
+def all_artifact(prepared):
+    root, _ = prepared
+    return root, build_all_precedents(FIXTURE_RELEASE, root / "serving")
 
 
 def test_index_describes_every_split(prepared):
@@ -174,3 +188,93 @@ def test_benchmark_load_honors_the_corpus(prepared):
     assert hidden_session.corpus == "all" and visible_session.corpus == "visible"
     with pytest.raises(ValueError, match="unknown corpus"):
         Benchmark.load(root, corpus="everything")
+
+
+def test_all_corpus_artifact_matches_a_fresh_index(all_artifact):
+    root, described = all_artifact
+    manifest = json.loads((FIXTURE_RELEASE / "manifest.json").read_text())
+    rules = LeakageRules.from_manifest(manifest)
+    reactions = FIXTURE_RELEASE / "library" / "reactions.jsonl.gz"
+    fresh = PrecedentIndex(iter_reactions(reactions), rules, corpus="all")
+    artifact = AllPrecedentsIndex(root / "serving" / ALL_PRECEDENTS_FILE)
+    served = artifact.precedents(rules)
+    assert served.corpus == "all"
+    assert served.records == fresh.records
+    assert described == describe_all_precedents(root / "serving" / ALL_PRECEDENTS_FILE)
+    assert described["precedents"] == len(fresh.records)
+    assert described["corpus"] == "all"
+    assert len(described["sha256"]) == 64
+    assert len(served.records) > len(ServingIndex(root / "serving" / INDEX_FILE).precedents(rules).records)
+    train = TaskStore(FIXTURE_RELEASE / "tasks-private", FIXTURE_RELEASE / "stocks").tasks("train")
+    for task in [None, *train[:3]]:
+        for product in [r.product for r in fresh.records[:6]]:
+            assert artifact.precedents(rules).search(
+                task=task, product_smiles=product, reaction_class="", limit=20
+            ) == fresh.search(task=task, product_smiles=product, reaction_class="", limit=20)
+
+
+def test_benchmark_load_reads_the_all_corpus_artifact_without_rebuilding(all_artifact, tmp_path, monkeypatch):
+    root, _ = all_artifact
+    import retroenv.benchmark as benchmark_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("PrecedentIndex was rebuilt instead of reading the artifact")
+
+    expected = Benchmark.load(FIXTURE_RELEASE, corpus="all").precedents.records
+    monkeypatch.setattr(benchmark_module, "PrecedentIndex", fail)
+    loaded = Benchmark.load(root, corpus="all")
+    assert loaded.corpus == "all" and loaded.precedents.corpus == "all"
+    assert loaded.precedents.records == expected
+
+    # The artifact is enough on its own: no serving.sqlite is needed for a corpus="all" run.
+    loose = tmp_path / "loose"
+    shutil.copytree(FIXTURE_RELEASE, loose, dirs_exist_ok=True)
+    (loose / "serving").mkdir(exist_ok=True)
+    shutil.copy2(root / "serving" / ALL_PRECEDENTS_FILE, loose / "serving" / ALL_PRECEDENTS_FILE)
+    assert Benchmark.load(loose, corpus="all").precedents.records == loaded.precedents.records
+    # Without the artifact, the all corpus still falls back to a rebuild.
+    (loose / "serving" / ALL_PRECEDENTS_FILE).unlink()
+    monkeypatch.undo()
+    assert Benchmark.load(loose, corpus="all").precedents.corpus == "all"
+
+
+def test_all_corpus_artifact_without_checksums_json(tmp_path):
+    release = tmp_path / "release"
+    shutil.copytree(FIXTURE_RELEASE, release, dirs_exist_ok=True)
+    (release / "checksums.json").unlink()
+    described = build_all_precedents(release, release / "serving")
+    assert described["release_checksums_sha256"] is None
+    assert AllPrecedentsIndex(release / "serving" / ALL_PRECEDENTS_FILE).precedents(
+        LeakageRules.from_manifest(json.loads((release / "manifest.json").read_text()))
+    ).corpus == "all"
+
+
+def test_all_corpus_artifact_with_another_rdkit_rebuilds(all_artifact, tmp_path):
+    root, _ = all_artifact
+    copy = tmp_path / ALL_PRECEDENTS_FILE
+    shutil.copy2(root / "serving" / ALL_PRECEDENTS_FILE, copy)
+    with sqlite3.connect(copy) as db:
+        db.execute("UPDATE meta SET value = '0.0.0' WHERE key = 'rdkit_version'")
+    artifact = AllPrecedentsIndex(copy)
+    assert not artifact.rdkit_matches
+    rules = LeakageRules.from_manifest(json.loads((FIXTURE_RELEASE / "manifest.json").read_text()))
+    reactions = FIXTURE_RELEASE / "library" / "reactions.jsonl.gz"
+    fresh = PrecedentIndex(iter_reactions(reactions), rules, corpus="all")
+    assert artifact.precedents(rules, reactions).records == fresh.records
+    with pytest.raises(ValueError, match="RDKit differs"):
+        artifact.precedents(rules)
+
+
+def test_all_corpus_artifact_refuses_unknown_version_or_corpus(all_artifact, tmp_path):
+    root, _ = all_artifact
+    copy = tmp_path / ALL_PRECEDENTS_FILE
+    shutil.copy2(root / "serving" / ALL_PRECEDENTS_FILE, copy)
+    with sqlite3.connect(copy) as db:
+        db.execute("UPDATE meta SET value = '99' WHERE key = 'index_version'")
+    with pytest.raises(ValueError, match="index version"):
+        AllPrecedentsIndex(copy)
+    shutil.copy2(root / "serving" / ALL_PRECEDENTS_FILE, copy)
+    with sqlite3.connect(copy) as db:
+        db.execute("UPDATE meta SET value = 'visible' WHERE key = 'corpus'")
+    with pytest.raises(ValueError, match="expected 'all'"):
+        AllPrecedentsIndex(copy)
