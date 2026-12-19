@@ -1,0 +1,902 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>逆合成技术路线升级：从多模型融合排序到智能体自主规划</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter + Noto Sans SC for crisp scientific typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700;900&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --navy-900: #0B2A52;
+      --navy-800: #133C73;
+      --blue-600: #1D5BBF;
+      --blue-500: #2563EB;
+      --teal-700: #0B7A75;
+      --teal-600: #0F8B84;
+      --slate-600: #4A5E72;
+      --amber-700: #B84D14;
+      --amber-100: #FFF3E6;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      background: #0F172A;
+      color: #1E293B;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Subtle dot-grid background for the presentation stage */
+    .stage-bg {
+      background-color: #0F172A;
+      background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    /* Exact 16:9 Slide Canvas (1440 x 810) scaled cleanly to fit any viewport */
+    #slide-canvas {
+      width: 1440px;
+      height: 810px;
+      background: #FFFFFF;
+      position: relative;
+      overflow: hidden;
+      transform-origin: center center;
+      box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      padding: 28px 34px 22px 34px;
+    }
+
+    /* Subtle scientific background pattern inside the Agent Loop */
+    .agent-loop-bg {
+      background: linear-gradient(135deg, #0D356B 0%, #164FA0 55%, #1A5BB8 100%);
+      position: relative;
+    }
+    .agent-loop-bg::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+      background-size: 16px 16px;
+      pointer-events: none;
+    }
+
+    /* Animated flow stroke for the closed loop */
+    .flow-dash {
+      stroke-dasharray: 6 5;
+      animation: flowMove 1.4s linear infinite;
+    }
+    .flow-dash-reverse {
+      stroke-dasharray: 6 5;
+      animation: flowMoveReverse 1.6s linear infinite;
+    }
+    .animations-paused .flow-dash,
+    .animations-paused .flow-dash-reverse,
+    .animations-paused .pulse-node,
+    .animations-paused .orbit-spin {
+      animation: none !important;
+    }
+
+    @keyframes flowMove {
+      from { stroke-dashoffset: 22; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes flowMoveReverse {
+      from { stroke-dashoffset: 0; }
+      to { stroke-dashoffset: 22; }
+    }
+    @keyframes orbitSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .orbit-spin {
+      animation: orbitSpin 28s linear infinite;
+      transform-origin: 330px 106px;
+    }
+
+    @keyframes subtlePulse {
+      0%, 100% { opacity: 0.9; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.06); }
+    }
+    .pulse-node {
+      animation: subtlePulse 2.8s ease-in-out infinite;
+      transform-origin: center;
+    }
+
+    /* Glassmorphic Agent Step Cards */
+    .agent-step-card {
+      background: rgba(255, 255, 255, 0.97);
+      border: 1px solid rgba(191, 219, 254, 0.75);
+      box-shadow: 0 4px 12px rgba(7, 26, 56, 0.22);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .agent-step-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 18px rgba(7, 26, 56, 0.32);
+    }
+
+    /* Print / Export to PDF at exact 16:9 */
+    @media print {
+      @page {
+        size: 1440px 810px;
+        margin: 0;
+      }
+      body {
+        background: #FFFFFF !important;
+        overflow: visible !important;
+      }
+      #toolbar {
+        display: none !important;
+      }
+      #stage-wrapper {
+        padding: 0 !important;
+        height: auto !important;
+        display: block !important;
+      }
+      #slide-canvas {
+        transform: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body class="stage-bg select-none">
+
+  <!-- Floating Presentation Control Bar (hidden on print) -->
+  <div id="toolbar" class="fixed top-3 right-4 z-50 flex items-center gap-2 bg-slate-900/85 backdrop-blur-md border border-slate-700/70 px-3 py-1.5 rounded-full shadow-xl text-xs text-slate-200">
+    <span class="hidden sm:inline-flex items-center gap-1.5 text-slate-400 pr-2 border-r border-slate-700">
+      <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+      16:9 科研汇报画布
+    </span>
+    <button id="btn-toggle-anim" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full hover:bg-slate-700/80 transition cursor-pointer" title="切换闭环微动效（截图或静帧展示时可关闭）">
+      <svg class="w-3.5 h-3.5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+      </svg>
+      <span id="anim-label">动效：开</span>
+    </button>
+    <button id="btn-fullscreen" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full hover:bg-slate-700/80 transition cursor-pointer" title="全屏演示">
+      <svg class="w-3.5 h-3.5 text-teal-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+      </svg>
+      <span>全屏</span>
+    </button>
+    <button id="btn-print" class="flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-medium transition cursor-pointer" title="导出高清矢量 PDF 或打印">
+      <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+      </svg>
+      <span>导出 PDF</span>
+    </button>
+  </div>
+
+  <!-- Centered Responsive Stage -->
+  <div id="stage-wrapper" class="w-screen h-screen flex items-center justify-center p-4">
+
+    <!-- ==================== 16:9 SLIDE CANVAS (1440 x 810) ==================== -->
+    <main id="slide-canvas">
+
+      <!-- Decorative Top Accent Bar -->
+      <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-[#0B2A52] via-[#1D5BBF] to-[#0B7A75]"></div>
+
+      <!-- ================= HEADER ================= -->
+      <header class="flex items-start justify-between mb-3.5">
+        <div>
+          <h1 class="text-[31px] font-black tracking-tight text-[#0B2A52] leading-tight flex items-center gap-3">
+            逆合成技术路线升级：从多模型融合排序到智能体自主规划
+          </h1>
+          <p class="text-[14.5px] text-slate-600 mt-1 font-normal tracking-wide">
+            智能体根据反应先例和库存反馈逐步调整断键方案，提交完整路线后，由验证器评分，训练阶段再用评分优化决策策略。
+          </p>
+        </div>
+        <!-- Subtle Scientific Badge -->
+        <div class="flex items-center gap-2 bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-lg text-[11.5px] font-semibold text-[#133C73] shrink-0 mt-1">
+          <svg class="w-4 h-4 text-[#0B7A75]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 20.5 7 20.5 17 12 22 3.5 17 3.5 7 12 2" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span>AI4Chem · Retrosynthesis Agent</span>
+        </div>
+      </header>
+
+      <!-- ================= MAIN 3-COLUMN BODY ================= -->
+      <section class="grid grid-cols-12 gap-4 flex-1 min-h-0">
+
+        <!-- ======================================================= -->
+        <!-- COLUMN 01: 多模型融合排序 (3 cols / ~21%)                 -->
+        <!-- ======================================================= -->
+        <div class="col-span-3 flex flex-col min-h-0 pr-0.5">
+          <!-- Column Header -->
+          <div class="bg-[#4E6174] text-white px-4 py-2 rounded-lg flex items-center gap-2.5 shadow-sm mb-3">
+            <span class="text-[13px] font-extrabold bg-white/20 px-2 py-0.5 rounded tracking-wider">01</span>
+            <span class="text-[16.5px] font-bold tracking-wide">多模型融合排序</span>
+          </div>
+
+          <!-- Pipeline Card Container -->
+          <div class="flex-1 flex flex-col justify-between bg-slate-50/70 border border-slate-200/80 rounded-xl p-3">
+            <!-- Linear Steps -->
+            <div class="flex flex-col items-center">
+              <!-- Step 1 -->
+              <div class="w-full bg-white border border-slate-200 rounded-lg py-2 px-3 flex items-center gap-2.5 shadow-xs">
+                <div class="w-7 h-7 rounded-md bg-slate-100 flex items-center justify-center shrink-0">
+                  <!-- Molecule SVG -->
+                  <svg class="w-4.5 h-4.5 text-slate-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <polygon points="12 4 18.5 7.75 18.5 15.25 12 19 5.5 15.25 5.5 7.75" />
+                    <line x1="18.5" y1="7.75" x2="21.5" y2="6" />
+                    <circle cx="12" cy="11.5" r="2.6" stroke-dasharray="2 1.5" />
+                  </svg>
+                </div>
+                <span class="text-[14.5px] font-bold text-slate-800">目标分子</span>
+              </div>
+
+              <!-- Arrow -->
+              <svg class="w-4 h-4 text-slate-400 my-0.5" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1v11m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+
+              <!-- Step 2 -->
+              <div class="w-full bg-white border border-slate-200 rounded-lg py-2 px-3 flex items-center gap-2.5 shadow-xs">
+                <div class="w-7 h-7 rounded-md bg-slate-100 flex items-center justify-center shrink-0">
+                  <!-- Multi-model stack SVG -->
+                  <svg class="w-4.5 h-4.5 text-slate-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <rect x="3" y="4" width="6" height="6" rx="1.2" />
+                    <rect x="9" y="9" width="6" height="6" rx="1.2" fill="white" />
+                    <rect x="15" y="14" width="6" height="6" rx="1.2" fill="white" />
+                  </svg>
+                </div>
+                <span class="text-[14.5px] font-bold text-slate-800">逆合成模型 A、B、C</span>
+              </div>
+
+              <!-- Arrow -->
+              <svg class="w-4 h-4 text-slate-400 my-0.5" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1v11m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+
+              <!-- Step 3 -->
+              <div class="w-full bg-white border border-slate-200 rounded-lg py-2 px-3 flex items-center gap-2.5 shadow-xs">
+                <div class="w-7 h-7 rounded-md bg-slate-100 flex items-center justify-center shrink-0">
+                  <!-- Merge routes SVG -->
+                  <svg class="w-4.5 h-4.5 text-slate-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M6 4v5a4 4 0 004 4h4a4 4 0 004-4V4M12 13v7" stroke-linecap="round" />
+                    <circle cx="6" cy="4" r="1.5" fill="currentColor" />
+                    <circle cx="18" cy="4" r="1.5" fill="currentColor" />
+                    <circle cx="12" cy="20" r="1.5" fill="currentColor" />
+                  </svg>
+                </div>
+                <span class="text-[14.5px] font-bold text-slate-800">汇总各模型候选路线</span>
+              </div>
+
+              <!-- Arrow -->
+              <svg class="w-4 h-4 text-slate-400 my-0.5" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1v11m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+
+              <!-- Step 4 -->
+              <div class="w-full bg-white border border-slate-200 rounded-lg py-2 px-3 flex items-center gap-2.5 shadow-xs">
+                <div class="w-7 h-7 rounded-md bg-slate-100 flex items-center justify-center shrink-0">
+                  <!-- Ranking bars SVG -->
+                  <svg class="w-4.5 h-4.5 text-slate-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M4 7h12M4 12h9M4 17h6M18 7v10m0 0l-2.5-2.5M18 17l2.5-2.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </div>
+                <span class="text-[14.5px] font-bold text-slate-800">融合打分与排序</span>
+              </div>
+
+              <!-- Arrow -->
+              <svg class="w-4 h-4 text-slate-400 my-0.5" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1v11m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+
+              <!-- Step 5 Output -->
+              <div class="w-full bg-[#4E6174] text-white rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-sm">
+                <div class="w-7 h-7 rounded-md bg-white/15 flex items-center justify-center shrink-0">
+                  <svg class="w-4.5 h-4.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" stroke-linecap="round" />
+                    <path d="M9 12h6M9 16h4" stroke-linecap="round" />
+                  </svg>
+                </div>
+                <span class="text-[14.5px] font-bold tracking-wide">输出前 K 条路线</span>
+              </div>
+            </div>
+
+            <!-- Limitation Callout Box -->
+            <div class="mt-3 bg-amber-50/75 border border-amber-200/90 rounded-lg p-3 relative overflow-hidden">
+              <div class="absolute left-0 top-0 bottom-0 w-1 bg-amber-500"></div>
+              <div class="flex items-center gap-1.5 text-[#0B2A52] font-extrabold text-[14px] mb-1 pl-1">
+                <svg class="w-4 h-4 text-amber-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+                <span>候选范围的限制</span>
+              </div>
+              <p class="text-[12.5px] leading-[1.55] text-slate-600 pl-1">
+                排序只能比较已有路线。如果所有模型都遗漏了某种断键方案，调整排序也无法补回这条路线。
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- COLUMN 02: 逆合成 Agent 技术架构 (6 cols / ~54%)           -->
+        <!-- ======================================================= -->
+        <div class="col-span-6 flex flex-col min-h-0">
+          <!-- Column Header -->
+          <div class="bg-[#0B2A52] text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2.5 shadow-sm mb-2.5">
+            <span class="text-[13px] font-extrabold bg-white/20 px-2 py-0.5 rounded tracking-wider">02</span>
+            <span class="text-[16.5px] font-bold tracking-wide">逆合成 Agent 技术架构</span>
+          </div>
+
+          <!-- Input Bar -->
+          <div class="bg-[#E8F1FC] border border-[#C6DCF7] rounded-lg px-3.5 py-1.5 flex items-center justify-between mb-2">
+            <div class="flex items-center gap-2.5">
+              <span class="bg-[#1D5BBF] text-white text-[12px] font-bold px-2.5 py-0.5 rounded-md tracking-wide">输入</span>
+              <span class="text-[13.5px] font-bold text-[#0B2A52]">
+                目标分子 SMILES、最大反应步数、路线数量及原料限制
+              </span>
+            </div>
+            <!-- Mini SMILES Pill Visual -->
+            <div class="flex items-center gap-1.5 bg-white/80 border border-blue-200 px-2 py-0.5 rounded text-[10.5px] font-mono text-blue-800">
+              <svg class="w-3.5 h-3.5 text-blue-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12 3 19.5 7.5 19.5 16.5 12 21 4.5 16.5 4.5 7.5" />
+              </svg>
+              <span>CC(=O)Oc1ccccc1C(=O)O</span>
+            </div>
+          </div>
+
+          <!-- =================================================== -->
+          <!-- UPGRADED VISUAL HERO: RING-SHAPED 4-MODULE AGENT LOOP -->
+          <!-- =================================================== -->
+          <div class="agent-loop-bg rounded-xl px-3.5 pt-2 pb-2 shadow-md mb-1.5 border border-[#1E5BB8]">
+            <!-- Loop Header -->
+            <div class="flex items-center justify-between mb-1 relative z-10">
+              <div class="flex items-center gap-2">
+                <div class="w-5 h-5 rounded-md bg-sky-400/20 border border-sky-300/40 flex items-center justify-center">
+                  <svg class="w-3.5 h-3.5 text-sky-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                </div>
+                <span class="text-white font-extrabold text-[14.5px] tracking-wide">LLM Agent 自主规划</span>
+                <span class="text-[10.5px] font-semibold text-sky-100 bg-white/15 border border-white/20 px-2 py-0.5 rounded-full">
+                  环状闭环 · Agent Loop
+                </span>
+              </div>
+              <span class="text-[10.5px] text-sky-200/90 font-medium">
+                顺时针多轮迭代直至生成可行路线
+              </span>
+            </div>
+
+            <!-- Circular / Orbital Ring Stage (660 x 212 virtual coordinate space) -->
+            <div class="relative z-10 w-full h-[212px]">
+
+              <!-- Background Orbital Ring & 4 Clockwise Curved Arrows SVG -->
+              <svg class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 660 212" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.95" />
+                    <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.95" />
+                    <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0.95" />
+                  </linearGradient>
+                </defs>
+
+                <!-- Outer Subtle Scientific Orbit Halo -->
+                <ellipse cx="330" cy="106" rx="205" ry="86" fill="none" stroke="rgba(125,211,252,0.18)" stroke-width="1.5" stroke-dasharray="4 4" />
+
+                <!-- Center Rotating Dashed Ring -->
+                <circle cx="330" cy="106" r="62" fill="none" stroke="rgba(125,211,252,0.35)" stroke-width="1.5" stroke-dasharray="5 5" class="orbit-spin" />
+
+                <!-- 1. TOP ARC: STEP 1 (Top-Left) -> STEP 2 (Top-Right) -->
+                <path d="M 244 40 Q 330 6 412 38" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" class="flow-dash" />
+                <path d="M 404 30 L 414 39 L 401 41" fill="none" stroke="#7DD3FC" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+
+                <!-- 2. RIGHT ARC: STEP 2 (Top-Right) -> STEP 3 (Bottom-Right) -->
+                <path d="M 548 92 Q 566 106 548 120" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" class="flow-dash" />
+                <path d="M 555 113 L 547 121 L 545 110" fill="none" stroke="#5EEAD4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+
+                <!-- 3. BOTTOM ARC: STEP 3 (Bottom-Right) -> STEP 4 (Bottom-Left) -->
+                <path d="M 416 172 Q 330 206 248 174" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" class="flow-dash" />
+                <path d="M 256 182 L 246 173 L 259 171" fill="none" stroke="#7DD3FC" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+
+                <!-- 4. LEFT ARC: STEP 4 (Bottom-Left) -> STEP 1 (Top-Left) -->
+                <path d="M 112 120 Q 94 106 112 92" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" class="flow-dash" />
+                <path d="M 105 99 L 113 91 L 115 102" fill="none" stroke="#7DD3FC" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+
+              <!-- CENTER HUB: LLM Agent Core -->
+              <div class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[104px] h-[104px] rounded-full bg-gradient-to-br from-[#0B2A52] via-[#13468E] to-[#0B7A75] border-2 border-sky-300/75 shadow-[0_0_24px_rgba(56,189,248,0.35)] flex flex-col items-center justify-center text-center p-1.5 z-20">
+                <svg class="w-5 h-5 text-sky-300 mb-0.5 pulse-node" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="12 2 20 6.5 20 17.5 12 22 4 17.5 4 6.5 12 2" />
+                  <circle cx="12" cy="12" r="2.8" fill="currentColor" />
+                </svg>
+                <div class="text-[11.5px] font-black text-white leading-tight tracking-wide">Agent Loop</div>
+                <div class="text-[9.5px] font-semibold text-sky-200/95 leading-tight mt-0.5">反思 · 规划闭环</div>
+              </div>
+
+              <!-- MODULE 1 (TOP-LEFT): 理解目标 -->
+              <div class="agent-step-card absolute top-[6px] left-[6px] w-[36%] h-[84px] rounded-xl px-2.5 py-2 flex items-center gap-2 z-20">
+                <!-- Mini Scientific Visual: Target Molecule Parsing -->
+                <div class="w-[64px] h-[60px] rounded-lg bg-blue-50/80 border border-blue-100 flex items-center justify-center shrink-0">
+                  <svg class="w-[58px] h-[46px]" viewBox="0 0 80 48" fill="none">
+                    <path d="M12 10H6v28h6M68 10h6v28h-6" stroke="#93C5FD" stroke-width="1.8" stroke-linecap="round" />
+                    <polygon points="34,11 45,17.5 45,30.5 34,37 23,30.5 23,17.5" fill="#EFF6FF" stroke="#1D5BBF" stroke-width="2" />
+                    <circle cx="34" cy="24" r="5" stroke="#3B82F6" stroke-width="1.5" stroke-dasharray="2.5 1.8" />
+                    <line x1="45" y1="17.5" x2="54" y2="13" stroke="#1D5BBF" stroke-width="1.8" />
+                    <circle cx="56" cy="12" r="2.5" fill="#0B7A75" />
+                    <rect x="50" y="23" width="16" height="4.5" rx="2" fill="#DBEAFE" />
+                    <rect x="50" y="30" width="12" height="4.5" rx="2" fill="#BFDBFE" />
+                  </svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 mb-0.5">
+                    <span class="text-[9.5px] font-extrabold text-blue-700 bg-blue-100 px-1.5 py-0.2 rounded">STEP 1</span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+                  </div>
+                  <div class="text-[13px] font-extrabold text-[#0B2A52] leading-tight">理解目标</div>
+                  <div class="text-[10.5px] text-slate-500 leading-tight mt-0.5">解析分子结构与约束</div>
+                </div>
+              </div>
+
+              <!-- MODULE 2 (TOP-RIGHT): 选择断键 -->
+              <div class="agent-step-card absolute top-[6px] right-[6px] w-[36%] h-[84px] rounded-xl px-2.5 py-2 flex items-center gap-2 z-20">
+                <!-- Mini Scientific Visual: Bond Disconnection / Cleavage -->
+                <div class="w-[64px] h-[60px] rounded-lg bg-indigo-50/80 border border-indigo-100 flex items-center justify-center shrink-0">
+                  <svg class="w-[60px] h-[46px]" viewBox="0 0 84 48" fill="none">
+                    <polygon points="18,13 28,19 28,31 18,37 8,31 8,19" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8" />
+                    <line x1="28" y1="25" x2="54" y2="25" stroke="#4338CA" stroke-width="2.2" />
+                    <rect x="54" y="16" width="20" height="18" rx="4" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8" />
+                    <circle cx="64" cy="25" r="3" fill="#6366F1" />
+                    <line x1="41" y1="6" x2="41" y2="42" stroke="#E11D48" stroke-width="2.2" stroke-dasharray="3 2.5" class="pulse-node" />
+                    <circle cx="41" cy="25" r="3.5" fill="#FFF1F2" stroke="#E11D48" stroke-width="1.6" />
+                  </svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 mb-0.5">
+                    <span class="text-[9.5px] font-extrabold text-indigo-700 bg-indigo-100 px-1.5 py-0.2 rounded">STEP 2</span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
+                  </div>
+                  <div class="text-[13px] font-extrabold text-[#0B2A52] leading-tight">选择断键</div>
+                  <div class="text-[10.5px] text-slate-500 leading-tight mt-0.5">决策候选拆分位点</div>
+                </div>
+              </div>
+
+              <!-- MODULE 3 (BOTTOM-RIGHT): 调用工具 -->
+              <div class="agent-step-card absolute bottom-[6px] right-[6px] w-[36%] h-[84px] rounded-xl px-2.5 py-2 flex items-center gap-2 z-20">
+                <!-- Mini Scientific Visual: Chemical Tools & DB Query -->
+                <div class="w-[64px] h-[60px] rounded-lg bg-teal-50/80 border border-teal-100 flex items-center justify-center shrink-0">
+                  <svg class="w-[60px] h-[46px]" viewBox="0 0 84 48" fill="none">
+                    <path d="M18 11h10m-7 0v8l-7 13a2 2 0 001.8 3h14.4a2 2 0 001.8-3l-7-13v-8" fill="#F0FDFA" stroke="#0B7A75" stroke-width="1.8" stroke-linejoin="round" />
+                    <path d="M15.5 28h15" stroke="#14B8A6" stroke-width="1.6" />
+                    <path d="M35 24h12" stroke="#0D9488" stroke-width="1.6" stroke-dasharray="2.5 2" />
+                    <ellipse cx="62" cy="14" rx="11" ry="4" fill="#CCFBF1" stroke="#0B7A75" stroke-width="1.7" />
+                    <path d="M51 14v10c0 2.2 4.9 4 11 4s11-1.8 11-4V14" fill="#F0FDFA" stroke="#0B7A75" stroke-width="1.7" />
+                    <path d="M51 24v9c0 2.2 4.9 4 11 4s11-1.8 11-4v-9" fill="#F0FDFA" stroke="#0B7A75" stroke-width="1.7" />
+                  </svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 mb-0.5">
+                    <span class="text-[9.5px] font-extrabold text-teal-700 bg-teal-100 px-1.5 py-0.2 rounded">STEP 3</span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500"></span>
+                  </div>
+                  <div class="text-[13px] font-extrabold text-[#0B2A52] leading-tight">调用工具</div>
+                  <div class="text-[10.5px] text-slate-500 leading-tight mt-0.5">检索先例与原料库存</div>
+                </div>
+              </div>
+
+              <!-- MODULE 4 (BOTTOM-LEFT): 根据反馈调整路线 -->
+              <div class="agent-step-card absolute bottom-[6px] left-[6px] w-[36%] h-[84px] rounded-xl px-2.5 py-2 flex items-center gap-2 z-20">
+                <!-- Mini Scientific Visual: Tree Pruning & Rerouting -->
+                <div class="w-[64px] h-[60px] rounded-lg bg-amber-50/80 border border-amber-100 flex items-center justify-center shrink-0">
+                  <svg class="w-[60px] h-[46px]" viewBox="0 0 84 48" fill="none">
+                    <circle cx="14" cy="24" r="5" fill="#1D5BBF" />
+                    <path d="M19 22L44 13" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="2.5 2" />
+                    <circle cx="51" cy="12" r="5.5" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.5" />
+                    <path d="M49 10l4 4m0-4l-4 4" stroke="#EF4444" stroke-width="1.5" stroke-linecap="round" />
+                    <path d="M19 26L44 35" stroke="#059669" stroke-width="2" />
+                    <circle cx="51" cy="36" r="5.5" fill="#D1FAE5" stroke="#059669" stroke-width="1.6" />
+                    <path d="M48.5 36l1.8 1.8 3.2-3.4" stroke="#059669" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M58 14c8 4 8 15 0 20" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" fill="none" />
+                    <path d="M61 31l-3.5 3 4.2 1.2" stroke="#D97706" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 mb-0.5">
+                    <span class="text-[9.5px] font-extrabold text-amber-700 bg-amber-100 px-1.5 py-0.2 rounded">STEP 4</span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                  </div>
+                  <div class="text-[13px] font-extrabold text-[#0B2A52] leading-tight">反馈调整路线</div>
+                  <div class="text-[10.5px] text-slate-500 leading-tight mt-0.5">剪枝改道或继续拆分</div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          <!-- =================================================== -->
+          <!-- MIDDLE SUB-GRID: TOOLS | VERIFIER | GRPO RL          -->
+          <!-- =================================================== -->
+          <div class="grid grid-cols-12 gap-2.5 flex-1 min-h-0">
+
+            <!-- SUB-COL A: 六类化学工具 + 四类知识资源 (5 cols) -->
+            <div class="col-span-5 flex flex-col">
+              <!-- Bidirectional Connector Label -->
+              <div class="flex items-center justify-center gap-1 text-[11px] font-bold text-[#0B7A75] py-0.5">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 2v12M5 5l3-3 3 3M5 11l3 3 3-3" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>调用工具并获取反馈</span>
+              </div>
+
+              <!-- 6 Chemical Tools Box -->
+              <div class="rounded-lg overflow-hidden border border-teal-200/90 bg-white shadow-xs">
+                <div class="bg-[#0B7A75] text-white text-[12.5px] font-bold py-1 px-3 flex items-center justify-center gap-1.5">
+                  <svg class="w-3.5 h-3.5 text-teal-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M9 3h6m-5 0v6l-5 9a2 2 0 001.7 3h10.6a2 2 0 001.7-3l-5-9V3" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>六类化学工具</span>
+                </div>
+                <div class="grid grid-cols-2 gap-1 p-1 bg-teal-50/40 text-[11px] font-semibold text-slate-700">
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>分子结构分析
+                  </div>
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>反应先例检索
+                  </div>
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>候选断键验证
+                  </div>
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>原料库存查询
+                  </div>
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>反应类型识别
+                  </div>
+                  <div class="bg-white border border-teal-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>条件与文献检索
+                  </div>
+                </div>
+              </div>
+
+              <!-- Upward Data Feed Label -->
+              <div class="flex items-center justify-center gap-1 text-[10.5px] font-bold text-[#0B7A75] py-0.5">
+                <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 14V3M4.5 6.5L8 3l3.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>四类知识资源为工具提供数据</span>
+              </div>
+
+              <!-- 4 Knowledge Resources Box -->
+              <div class="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#E6F4F2] border border-teal-200/80 text-[11px] font-semibold text-[#0B4F4C] flex-1 items-center">
+                <div class="bg-white/85 rounded px-2 py-1 text-center border border-teal-100">反应数据与模板</div>
+                <div class="bg-white/85 rounded px-2 py-1 text-center border border-teal-100">专利索引</div>
+                <div class="bg-white/85 rounded px-2 py-1 text-center border border-teal-100">原料库存库</div>
+                <div class="bg-white/85 rounded px-2 py-1 text-center border border-teal-100">PubChem 缓存</div>
+              </div>
+            </div>
+
+            <!-- SUB-COL B: 六项路线验证与评价 + 验证器输出 (5 cols) -->
+            <div class="col-span-5 flex flex-col">
+              <!-- Downward Submit Label -->
+              <div class="flex items-center justify-center gap-1 text-[11px] font-bold text-[#133C73] py-0.5">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 2v11M4.5 9.5L8 13l3.5-3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>提交完整路线</span>
+              </div>
+
+              <!-- 6 Verifier Criteria Box -->
+              <div class="rounded-lg overflow-hidden border border-blue-200/90 bg-white shadow-xs">
+                <div class="bg-[#0B2A52] text-white text-[12.5px] font-bold py-1 px-3 flex items-center justify-center gap-1.5">
+                  <svg class="w-3.5 h-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                  </svg>
+                  <span>六项路线验证与评价</span>
+                </div>
+                <div class="grid grid-cols-2 gap-1 p-1 bg-blue-50/40 text-[11px] font-semibold text-slate-700">
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>分子合法性
+                  </div>
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>反应依据
+                  </div>
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>库存可得性
+                  </div>
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>路线完整性
+                  </div>
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>约束满足度
+                  </div>
+                  <div class="bg-white border border-blue-100 rounded px-2 py-1 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>效率与多样性
+                  </div>
+                </div>
+              </div>
+
+              <!-- Down Arrow -->
+              <div class="flex justify-center py-0.5">
+                <svg class="w-3.5 h-3.5 text-[#1D5BBF]" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 1v12M4.5 9.5L8 13l3.5-3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+
+              <!-- Verifier Output Box -->
+              <div class="flex-1 bg-gradient-to-br from-[#DCEBFA] to-[#EBF4FD] border border-[#B5D3F5] rounded-lg px-3 py-1.5 flex items-center justify-between">
+                <div>
+                  <div class="text-[13px] font-extrabold text-[#0B2A52]">验证器输出</div>
+                  <div class="text-[11.5px] font-semibold text-[#1E40AF] mt-0.5">通过与否、奖励分数</div>
+                </div>
+                <!-- Mini Score Gauge Visual -->
+                <div class="flex flex-col items-end gap-1">
+                  <div class="flex items-center gap-1 text-[10px] font-bold">
+                    <span class="bg-emerald-100 text-emerald-700 border border-emerald-300 px-1.5 py-0.2 rounded">PASS ✓</span>
+                    <span class="bg-white/90 text-blue-800 border border-blue-200 px-1.5 py-0.2 rounded font-mono">R=0.92</span>
+                  </div>
+                  <div class="w-20 h-1.5 bg-white rounded-full overflow-hidden border border-blue-200">
+                    <div class="w-[86%] h-full bg-gradient-to-r from-blue-500 to-emerald-500 rounded-full"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB-COL C: 训练阶段 GRPO 强化学习 (2 cols) -->
+            <div class="col-span-2 flex flex-col">
+              <!-- Upward Policy Update Arrow -->
+              <div class="flex items-center justify-center py-0.5 text-[#C2571A]">
+                <svg class="w-4 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M8 14V2M4.5 5.5L8 2l3.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+
+              <!-- GRPO RL Card -->
+              <div class="flex-1 bg-gradient-to-b from-[#FFF3E6] to-[#FFE7CE] border border-[#F8C696] rounded-lg p-1.5 flex flex-col items-center justify-between text-center">
+                <div>
+                  <div class="text-[10px] font-bold text-[#C2571A] bg-white/75 px-2 py-0.5 rounded-full border border-orange-200 inline-block">
+                    训练阶段
+                  </div>
+                  <div class="text-[12.5px] font-black text-[#9A3412] mt-1 leading-tight">
+                    GRPO<br />强化学习
+                  </div>
+                </div>
+
+                <!-- Mini Group Trajectory Comparison SVG -->
+                <svg class="w-full h-10 my-0.5" viewBox="0 0 88 44" fill="none">
+                  <rect x="4" y="4" width="80" height="36" rx="5" fill="rgba(255,255,255,0.65)" stroke="#FDBA74" stroke-width="1" />
+                  <rect x="12" y="24" width="12" height="11" rx="2" fill="#FDBA74" />
+                  <rect x="29" y="17" width="12" height="18" rx="2" fill="#FB923C" />
+                  <rect x="46" y="10" width="12" height="25" rx="2" fill="#EA580C" />
+                  <rect x="63" y="20" width="12" height="15" rx="2" fill="#FDBA74" />
+                  <path d="M16 18 L52 8" stroke="#9A3412" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2 2" />
+                </svg>
+
+                <div class="text-[10.5px] font-semibold text-[#9A3412] leading-snug">
+                  比较同题多条<br />轨迹的得分
+                </div>
+                <div class="w-full border-t border-orange-300/70 pt-1 text-[11px] font-extrabold text-[#B84D14]">
+                  更新策略
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- =================================================== -->
+          <!-- BOTTOM ROW OF COL 02: OUTPUT + REWARD BADGE          -->
+          <!-- =================================================== -->
+          <div class="grid grid-cols-12 gap-2.5 mt-2">
+            <!-- Output Bar (10 cols) -->
+            <div class="col-span-10 bg-[#0B2A52] text-white rounded-lg px-3.5 py-2 flex items-center justify-between shadow-sm">
+              <div class="flex items-center gap-2.5">
+                <span class="bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[12px] font-bold px-2.5 py-0.5 rounded-md">输出</span>
+                <span class="text-[13.5px] font-bold tracking-wide">
+                  满足任务约束、通过反应与库存检查的逆合成路线
+                </span>
+              </div>
+              <!-- Mini Verified Route Tree Icon -->
+              <svg class="w-6 h-5 text-emerald-300 shrink-0" viewBox="0 0 28 20" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="5" cy="10" r="2.5" fill="currentColor" />
+                <path d="M7.5 10h6m0 0l4-5m-4 5l4 5" stroke-linecap="round" />
+                <circle cx="20" cy="5" r="2.2" />
+                <circle cx="20" cy="15" r="2.2" />
+              </svg>
+            </div>
+
+            <!-- Reward Up Pill (2 cols) -->
+            <div class="col-span-2 bg-[#FFE4C7] border border-[#F5B97B] text-[#B84D14] rounded-lg px-2 py-2 flex items-center justify-center gap-1 font-extrabold text-[13.5px] shadow-xs relative">
+              <!-- Subtle connector arrow from Verifier Output -->
+              <span>奖励</span>
+              <svg class="w-4 h-4 text-[#C2571A]" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4">
+                <path d="M8 13V3M4.5 6.5L8 3l3.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- COLUMN 03: 核心能力升级 (3 cols / ~25%)                   -->
+        <!-- ======================================================= -->
+        <div class="col-span-3 flex flex-col min-h-0 pl-0.5">
+          <!-- Column Header -->
+          <div class="bg-[#0B7A75] text-white px-4 py-2 rounded-lg flex items-center gap-2.5 shadow-sm mb-3">
+            <span class="text-[13px] font-extrabold bg-white/20 px-2 py-0.5 rounded tracking-wider">03</span>
+            <span class="text-[16.5px] font-bold tracking-wide">核心能力升级</span>
+          </div>
+
+          <!-- 5 Capability Cards -->
+          <div class="flex-1 flex flex-col justify-between gap-2">
+
+            <!-- Item 1: 自主决策 -->
+            <div class="bg-slate-50/80 hover:bg-teal-50/40 transition border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100/90 text-[#0B7A75] flex items-center justify-center shrink-0 mt-0.5">
+                <svg class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </div>
+              <div>
+                <h3 class="text-[15px] font-extrabold text-[#0B7A75] leading-snug">自主决策</h3>
+                <p class="text-[12.5px] text-slate-600 leading-[1.45] mt-0.5">
+                  根据当前任务选择工具，决定下一步如何断键。
+                </p>
+              </div>
+            </div>
+
+            <!-- Item 2: 知识增强 -->
+            <div class="bg-slate-50/80 hover:bg-teal-50/40 transition border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100/90 text-[#0B7A75] flex items-center justify-center shrink-0 mt-0.5">
+                <svg class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                </svg>
+              </div>
+              <div>
+                <h3 class="text-[15px] font-extrabold text-[#0B7A75] leading-snug">知识增强</h3>
+                <p class="text-[12.5px] text-slate-600 leading-[1.45] mt-0.5">
+                  检索相似反应和专利记录，为候选断键提供依据。
+                </p>
+              </div>
+            </div>
+
+            <!-- Item 3: 过程验证 -->
+            <div class="bg-slate-50/80 hover:bg-teal-50/40 transition border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100/90 text-[#0B7A75] flex items-center justify-center shrink-0 mt-0.5">
+                <svg class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div>
+                <h3 class="text-[15px] font-extrabold text-[#0B7A75] leading-snug">过程验证</h3>
+                <p class="text-[12.5px] text-slate-600 leading-[1.45] mt-0.5">
+                  若某一步缺少反应依据，可在提交前更换方案。
+                </p>
+              </div>
+            </div>
+
+            <!-- Item 4: 约束控制 -->
+            <div class="bg-slate-50/80 hover:bg-teal-50/40 transition border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100/90 text-[#0B7A75] flex items-center justify-center shrink-0 mt-0.5">
+                <svg class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                </svg>
+              </div>
+              <div>
+                <h3 class="text-[15px] font-extrabold text-[#0B7A75] leading-snug">约束控制</h3>
+                <p class="text-[12.5px] text-slate-600 leading-[1.45] mt-0.5">
+                  若原料缺货，可在深度限制内继续拆分或改道。
+                </p>
+              </div>
+            </div>
+
+            <!-- Item 5: 策略学习 -->
+            <div class="bg-slate-50/80 hover:bg-teal-50/40 transition border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100/90 text-[#0B7A75] flex items-center justify-center shrink-0 mt-0.5">
+                <svg class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                </svg>
+              </div>
+              <div>
+                <h3 class="text-[15px] font-extrabold text-[#0B7A75] leading-snug">策略学习</h3>
+                <p class="text-[12.5px] text-slate-600 leading-[1.45] mt-0.5">
+                  训练时比较同题多次尝试，提高高分策略的采样概率。
+                </p>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= BOTTOM SUMMARY TAKEAWAY BAR ================= -->
+      <footer class="mt-3.5 grid grid-cols-3 gap-3">
+        <div class="bg-gradient-to-r from-[#EDF4FC] to-[#E6F0FA] border border-[#CDE0F5] rounded-lg py-2 px-4 flex items-center justify-center gap-2.5 text-[14.5px] font-extrabold text-[#0B2A52]">
+          <span class="text-slate-500 font-semibold">多路候选生成</span>
+          <span class="w-6 h-5 rounded-full bg-[#1D5BBF] text-white flex items-center justify-center text-xs">→</span>
+          <span class="text-[#0B2A52]">自主路线规划</span>
+        </div>
+
+        <div class="bg-gradient-to-r from-[#EDF4FC] to-[#E6F0FA] border border-[#CDE0F5] rounded-lg py-2 px-4 flex items-center justify-center gap-2.5 text-[14.5px] font-extrabold text-[#0B2A52]">
+          <span class="text-slate-500 font-semibold">融合排序</span>
+          <span class="w-6 h-5 rounded-full bg-[#0B7A75] text-white flex items-center justify-center text-xs">→</span>
+          <span class="text-[#0B2A52]">逐步验证与调整</span>
+        </div>
+
+        <div class="bg-gradient-to-r from-[#EDF4FC] to-[#E6F0FA] border border-[#CDE0F5] rounded-lg py-2 px-4 flex items-center justify-center gap-2.5 text-[14.5px] font-extrabold text-[#0B2A52]">
+          <span class="text-slate-500 font-semibold">单次任务评分</span>
+          <span class="w-6 h-5 rounded-full bg-[#C2571A] text-white flex items-center justify-center text-xs">→</span>
+          <span class="text-[#0B2A52]">多轮策略学习</span>
+        </div>
+      </footer>
+
+    </main>
+  </div>
+
+  <!-- Responsive Scaling & Interactive Controls Script -->
+  <script>
+    (function () {
+      const slide = document.getElementById('slide-canvas');
+      const btnAnim = document.getElementById('btn-toggle-anim');
+      const animLabel = document.getElementById('anim-label');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const btnPrint = document.getElementById('btn-print');
+
+      const BASE_W = 1440;
+      const BASE_H = 810;
+
+      /**
+       * Scales the 1440x810 16:9 slide smoothly to fit any viewport size
+       * without clipping or distorting typography.
+       */
+      function fitSlide() {
+        try {
+          const padding = 32;
+          const availW = Math.max(320, window.innerWidth - padding);
+          const availH = Math.max(200, window.innerHeight - padding);
+          const scale = Math.min(availW / BASE_W, availH / BASE_H, 1.15);
+          slide.style.transform = `scale(${scale})`;
+        } catch (err) {
+          console.error('Slide scaling error:', err);
+        }
+      }
+
+      // Toggle loop animation (useful when taking a clean static screenshot)
+      let animOn = true;
+      btnAnim.addEventListener('click', () => {
+        animOn = !animOn;
+        slide.classList.toggle('animations-paused', !animOn);
+        animLabel.textContent = animOn ? '动效：开' : '动效：关';
+      });
+
+      // Fullscreen toggle
+      btnFullscreen.addEventListener('click', () => {
+        try {
+          if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+          } else {
+            document.exitFullscreen().catch(() => {});
+          }
+        } catch (err) {
+          console.error('Fullscreen toggle error:', err);
+        }
+      });
+
+      // Print / Export crisp 16:9 vector PDF
+      btnPrint.addEventListener('click', () => {
+        window.print();
+      });
+
+      window.addEventListener('resize', fitSlide);
+      window.addEventListener('load', fitSlide);
+      fitSlide();
+    })();
+  </script>
+</body>
+</html>
