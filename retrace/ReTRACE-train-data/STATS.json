@@ -1,0 +1,203 @@
+{
+ "generated": "2026-11-19T09:29:40+08:00",
+ "dataset": "jxtse/ReTRACE-train-data (private staging; not uploaded)",
+ "files": {
+  "LICENSE.md": {
+   "bytes": 1323,
+   "sha256": "1f4fb7ed6eacb469ef7d0521bd2e2c235616a3e5adb8ed87f50a3c02c330d93f"
+  },
+  "README.md": {
+   "bytes": 7544,
+   "sha256": "6b7dd1ebed4fa3fb5c6c43b4480f199ab4476698756f67c59ea50b5bfb9fcdc1"
+  },
+  "stage1_critique/train.jsonl": {
+   "bytes": 7166303,
+   "sha256": "c4db3af83433b222ffb391aa7b1eadcb838ce5196d49bcd445546d8040bb373b"
+  },
+  "stage2_teacher_trajectories/train.jsonl": {
+   "bytes": 32190438,
+   "sha256": "daea5e9de33b11148b7d7d5fa6956060d92c979acbe9aecde902b03d5248227b"
+  },
+  "stage3_self_refinement/train.jsonl": {
+   "bytes": 21908248,
+   "sha256": "989dd9da3675883e0db2048ab90e71fcdeb9dafbe54d88bf35ec7976b14f9f06"
+  }
+ },
+ "rows": {
+  "stage1_critique": 819,
+  "stage2_teacher_trajectories": 167,
+  "stage3_self_refinement": 26
+ },
+ "stage1": {
+  "rows": 819,
+  "distinct_questions": 804,
+  "distinct_products": 708,
+  "source_counts": {
+   "self_distillation": 788,
+   "rejection_sampling": 31
+  },
+  "verdict_counts": {
+   "pass": 131,
+   "minor": 688
+  },
+  "chat_template_kwargs": {
+   "enable_thinking": true,
+   "reasoning_effort": "medium",
+   "preserve_thinking": true
+  },
+  "text_chars": 6749153,
+  "tokens_reported_by_build": 2561666,
+  "loss_tokens_reported_by_build": 2384539,
+  "assistant_tokens_p50_p90_max": [
+   2485,
+   5377,
+   11895
+  ],
+  "rows_bytes_identical_to_raw": 819,
+  "sanitized_rows": []
+ },
+ "stage2": {
+  "rows": 167,
+  "distinct_targets": 71,
+  "target_roles": {
+   "train_stage2": 167
+  },
+  "messages": 23822,
+  "assistant_turns": 6513,
+  "assistant_turns_loss_true": 5537,
+  "assistant_turns_loss_false": 976,
+  "tool_results": 16744,
+  "tool_schemas": 9,
+  "tool_names": [
+   "save_best_route",
+   "list_best_routes",
+   "validate_smiles",
+   "analyze_molecule",
+   "suggest_templates",
+   "check_buyability",
+   "score_route",
+   "explore_branches",
+   "neural_retro"
+  ],
+  "chat_template_kwargs": {
+   "enable_thinking": true,
+   "reasoning_effort": "medium"
+  },
+  "tokens_reported_by_conversion_report": 12833284,
+  "loss_tokens_reported_by_conversion_report": 2488244,
+  "text_chars": 20651483,
+  "rows_bytes_identical_to_raw": 165,
+  "sanitized_rows": [
+   138,
+   157
+  ]
+ },
+ "stage3": {
+  "rows": 26,
+  "distinct_targets": 22,
+  "target_roles": {
+   "train_stage2": 26
+  },
+  "full_tokens": 1094003,
+  "selected_tokens": 49040,
+  "loss_tokens": 49040,
+  "eligible_tokens": 332573,
+  "labels_eq_selected_mask": true,
+  "decoded_chars": 2948250,
+  "decode_roundtrip_rows": 26,
+  "decode_roundtrip_failures": [],
+  "tokenizer": "Qwen/Qwen3.8-27B tokenizer.json / vocab.json / merges.txt (tokenizer files only)",
+  "token_arrays_identical_to_raw": true
+ },
+ "raw_inputs": {
+  "raw/stage1/train_s1v2_swift.jsonl": {
+   "sha256": "c7149ea7f697d43bd364cbe7911deba30167d419ae003748e57ae1fa3d405320",
+   "expected": "c7149ea7f697d43bd364cbe7911deba30167d419ae003748e57ae1fa3d405320",
+   "match": true
+  },
+  "raw/stage2/train_a1_medium.jsonl": {
+   "sha256": "4c81029b48c55bd1ef3e78fc47fea29ee25ef1651427c8ee50c91933b9a2a165",
+   "expected": "4c81029b48c55bd1ef3e78fc47fea29ee25ef1651427c8ee50c91933b9a2a165",
+   "match": true
+  },
+  "raw/stage3/FINAL_SELECTED_MANIFEST.json": {
+   "sha256": "bf9c4c6e584d4364b76fc7eac013c380a43bc47416de143f9eaaca5d06582bae",
+   "expected": "bf9c4c6e584d4364b76fc7eac013c380a43bc47416de143f9eaaca5d06582bae",
+   "match": true
+  }
+ },
+ "test40_disjointness": {
+  "split_csv": "retrace-release-20261118/.../posttraining-test40-v1/split/test40_targets.csv",
+  "test40_targets": 40,
+  "role_counts": {
+   "train_stage2": 130,
+   "dev": 20,
+   "test40_eval": 40
+  },
+  "method": "RDKit canonical SMILES membership, stage-1 products and stage-2/3 targets",
+  "stage1_rows_checked": 819,
+  "stage1_matches": 0,
+  "stage2_rows_checked": 167,
+  "stage2_matches": 0,
+  "stage3_rows_checked": 26,
+  "stage3_matches": 0,
+  "status": "PASS (zero overlap)"
+ },
+ "load_dataset": {
+  "stage1_critique": {
+   "rows": 819,
+   "columns": [
+    "messages",
+    "chat_template_kwargs",
+    "id",
+    "source",
+    "screen_verdict"
+   ]
+  },
+  "stage2_teacher_trajectories": {
+   "rows": 167,
+   "columns": [
+    "messages",
+    "tools",
+    "chat_template_kwargs",
+    "id",
+    "target_index",
+    "replicate"
+   ]
+  },
+  "stage3_self_refinement": {
+   "rows": 26,
+   "columns": [
+    "id",
+    "uid",
+    "source_key",
+    "target_index",
+    "replicate",
+    "n_tokens",
+    "n_loss_tokens",
+    "text",
+    "input_ids",
+    "labels",
+    "selected_mask",
+    "eligible_mask"
+   ]
+  }
+ },
+ "stage3_parquet_roundtrip": true,
+ "stage3_features": {
+  "id": "Value('string')",
+  "uid": "Value('string')",
+  "source_key": "Value('string')",
+  "target_index": "Value('int64')",
+  "replicate": "Value('int64')",
+  "n_tokens": "Value('int64')",
+  "n_loss_tokens": "Value('int64')",
+  "text": "Value('string')",
+  "input_ids": "List(Value('int64'))",
+  "labels": "List(Value('int64'))",
+  "selected_mask": "List(Value('int64'))",
+  "eligible_mask": "List(Value('int64'))"
+ },
+ "sanitization_report": "../SANITIZATION.md",
+ "files_note": "own sha256 of STATS.json is recorded in MANIFEST.sha256"
+}
