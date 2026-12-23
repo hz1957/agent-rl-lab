@@ -13,6 +13,7 @@ loaded, the rest are skipped with a warning):
   - USPTO (aizynth) : organic HDF5 templates
   - RetroRules      : curated biochemical JSON templates (MetaNetX + Rhea)
   - BKMS            : biochemical HDF5 templates
+  - Pistachio Ringbreaker: ring-opening JSON templates (ASKCOS export)
 
 Templates are in retro format (``product>>reactants``). The module-level
 caches mean parsing happens at most once per agent process.
@@ -260,6 +261,57 @@ def _load_retrorules(templates: List[str], sources: List[str]) -> None:
         logger.info("Loaded %d RetroRules templates", total)
 
 
+def _load_pistachio_ringbreaker(
+    templates: List[str], sources: List[str]
+) -> None:
+    """Load the ASKCOS Pistachio Ringbreaker retro templates.
+
+    The downloaded asset is a gzip-compressed JSON list whose entries carry
+    ``reaction_smarts`` (product>>reactants) plus ASKCOS applicability flags
+    (``intra_only`` / ``dimer_only``). Current template scoring applies the
+    SMARTS with RDChiral only, so those flags are not enforced here.
+    """
+    gz_path = _find_template_file(
+        Path("pistachio_ringbreaker")
+        / "retro.templates.pistachio_ringbreaker.json.gz"
+    )
+    if gz_path is None:
+        logger.debug("Pistachio Ringbreaker template file not found")
+        return
+    try:
+        with gzip.open(gz_path, "rt", encoding="utf-8") as handle:
+            entries = _json.load(handle)
+    except Exception as exc:
+        logger.warning("Failed to parse %s: %s", gz_path, exc)
+        return
+    if not isinstance(entries, list):
+        logger.warning(
+            "Pistachio Ringbreaker templates must be a JSON list, got %s",
+            type(entries).__name__,
+        )
+        return
+
+    loaded = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        smarts = entry.get("reaction_smarts", "")
+        if not isinstance(smarts, str):
+            continue
+        smarts = smarts.strip()
+        if not smarts or ">>" not in smarts:
+            continue
+        template_id = entry.get("index")
+        if template_id is None:
+            template_id = entry.get("_id")
+        if template_id is None:
+            template_id = f"tpl_{loaded}"
+        templates.append(smarts)
+        sources.append(f"PistachioRingbreaker:{template_id}")
+        loaded += 1
+    logger.info("Loaded %d Pistachio Ringbreaker templates", loaded)
+
+
 def _load_doranet_synthetic(templates: List[str], sources: List[str]) -> None:
     """Load DORAnet retro organic SMARTS operators (Reaction_Smarts_Retro.py)."""
     py_path = _find_template_file(Path("doranet") / "Reaction_Smarts_Retro.py")
@@ -376,7 +428,9 @@ def _load_bkms(templates: List[str], sources: List[str]) -> None:
 ENZYME_SOURCE_PREFIXES = (
     "RetroBioCat:", "BRENDA:", "RetroRules:", "BKMS:", "DoranetEnzyme:",
 )
-ORGANIC_SOURCE_PREFIXES = ("USPTO:", "Doranet:")
+ORGANIC_SOURCE_PREFIXES = (
+    "USPTO:", "Doranet:", "PistachioRingbreaker:",
+)
 
 
 def _dataset_fingerprint(dataset_dir: Path) -> str:
@@ -501,6 +555,7 @@ def load_all_templates() -> Tuple[List[str], List[str]]:
         _load_uspto,
         _load_retrorules,
         _load_bkms,
+        _load_pistachio_ringbreaker,
         _load_doranet_synthetic,
         _load_doranet_enzymatic,
     ):

@@ -28,6 +28,10 @@ checkpoint-*/
 adapter_model.safetensors
 *.log
 
+# Downloaded model weights and datasets stay local.
+/assets/*
+!/assets/MANIFEST.md
+
 # Scratch output of the stage-3 runtime unit tests
 posttraining/stage3_self_refinement/runtime/evidence/unit-*/
 posttraining/stage3_self_refinement/runtime/evidence/fix/NO_CLAIM-fix-*/
