@@ -24,7 +24,7 @@ from .run_eval import PROVIDERS, write_json
 ROOT = Path(__file__).resolve().parents[1]
 RETROENV = ROOT.parents[1]
 DEFAULT_BENCHMARKS = tuple(
-    RETROENV / "benchmarks" / filename
+    RETROENV / "benchmarks v1.3" / filename
     for filename in ("tier0a_anchor.json", "tier0b_reactions.json", "tier1_reactions.json", "tier2_gold.json")
 )
 CHAT_PROVIDERS = tuple(sorted(name for name, spec in PROVIDERS.items() if spec["backend"] == "openai"))

@@ -9,7 +9,7 @@ from pathlib import Path
 from rdkit import Chem, rdBase
 
 Species = frozenset[str]
-BENCHMARK_DIR = Path(__file__).resolve().parents[3] / "benchmarks"
+BENCHMARK_DIR = Path(__file__).resolve().parents[3] / "benchmarks v1.3"
 REAGENT_SOURCES = tuple(BENCHMARK_DIR / name for name in ("tier1_reactions.json", "tier2_gold.json"))
 REAGENT_ROLES = {"reagent", "base", "catalyst", "solvent", "acid", "counterion_source", "reductant", "oxidant", "additive"}
 
