@@ -87,6 +87,54 @@ def test_factory_routes_selected_engines_and_stock(tmp_path, monkeypatch):
     assert engines["chembart"]._http.urls == ("https://engine.invalid",)
 
 
+def test_factory_routes_rxngraphormer_to_dedicated_endpoint(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from core import build_agent
+    from core.deployment import shared_engines
+
+    monkeypatch.delenv("RXNGraphormer_URL", raising=False)
+    neural = {
+        "engines": ["graph_retrosyn", "rxngraphormer"],
+        "retroplanner_http_url": "https://shared.invalid",
+        "rxngraphormer_url": "https://rxng.invalid",
+    }
+    assert shared_engines(neural) == {"graph_retrosyn"}
+    path = tmp_path / "deploy.yaml"
+    path.write_text(yaml.safe_dump({
+        "llm": {"base_url": "https://main.invalid", "model": "fixture"},
+        "postprocess": {"enabled": False},
+        "verifier": {"enabled": False},
+        "stocks": {},
+        "result_store": {"dir": str(tmp_path / "runs"), "retention_days": 0},
+        "neural_retro": neural,
+    }))
+    with patch("tools.check_buyability.CheckBuyabilityTool._load_stock_cached", return_value=()):
+        agent = build_agent(load_config(path))
+    engines = agent.tools.get("neural_retro")._engines
+    assert engines["graph_retrosyn"]._http.urls == ("https://shared.invalid",)
+    assert engines["rxngraphormer"]._http.urls == ("https://rxng.invalid",)
+
+    monkeypatch.setenv("RXNGraphormer_URL", "https://env-rxng.invalid")
+    with patch("tools.check_buyability.CheckBuyabilityTool._load_stock_cached", return_value=()):
+        agent = build_agent(load_config(path))
+    assert agent.tools.get("neural_retro")._engines["rxngraphormer"]._http.urls == (
+        "https://env-rxng.invalid",
+    )
+
+
+def test_rxngraphormer_dedicated_url_is_validated(monkeypatch):
+    from core.deployment import validate_deployment
+
+    monkeypatch.setenv("RXNGraphormer_URL", "not-a-url")
+    cfg = load_config(cli_overrides={
+        "llm": {"base_url": "https://main.invalid", "model": "fixture"},
+        "verifier": {"enabled": False},
+        "neural_retro": {"engines": ["rxngraphormer"], "rxngraphormer_url": "http://valid.invalid"},
+    })
+    with pytest.raises(ValueError, match="neural_retro.rxngraphormer_url"):
+        validate_deployment(cfg)
+
+
 def test_credentials_scoped_to_provider(monkeypatch):
     from core.llm_client import LLMClient
 

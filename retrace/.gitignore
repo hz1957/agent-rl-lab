@@ -31,6 +31,7 @@ adapter_model.safetensors
 # Downloaded model weights and datasets stay local.
 /assets/*
 !/assets/MANIFEST.md
+/agent/precedent-db/
 
 # Scratch output of the stage-3 runtime unit tests
 posttraining/stage3_self_refinement/runtime/evidence/unit-*/

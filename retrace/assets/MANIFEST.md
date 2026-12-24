@@ -11,6 +11,9 @@
 | Pistachio Ringbreaker 模型 | `pistachio_ringbreaker/pistachio_ringbreaker.mar` | 130,936,578 | ASKCOS Dropbox 公共镜像（`template_relevance/scripts/download_trained_models.sh`） |
 | Pistachio Ringbreaker 模板 | `pistachio_ringbreaker/retro.templates.pistachio_ringbreaker.json.gz` | 2,443,672 | ASKCOS Dropbox 公共镜像（`askcos2_core/scripts/download_data.sh`） |
 | RXNGraphormer USPTO-Full 权重 | `rxngraphormer/USPTO_full/model/valid_checkpoint.pt`（配置 `rxngraphormer/USPTO_full/parameters.json`） | 219,551,892 | Figshare article 28356077, file 53995949 (`USPTO_full_model.zip`, MD5 `a00bb7e0d5aea3a809953b955acd9b57`) |
+| RXNGraphormer USPTO-Full 数据集/词表 | `rxngraphormer/dataset/USPTO_full_dataset.zip`（已解压至 `rxngraphormer/dataset/USPTO_full/`，含 `vocab_smiles.txt`） | 28,330,590 | Figshare article 28356077 (`USPTO_full_dataset.zip`, MD5 `05fcb4d888841b12736271174f2c9c2b`) |
+
+本地 RxNGraphormer HTTP 服务由 `agent/services/rxngraphormer_service.py` 提供，权重、配置和词表均取自上述资产。
 
 ## SHA256
 

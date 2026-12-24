@@ -13,13 +13,185 @@ on a per-instance LRU.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+import requests
 
 logger = logging.getLogger(__name__)
+
+
+class ConditionPredictorHTTPClient:
+    """POST wrapper over an external ``condition_predictor`` endpoint.
+
+    Server contract (see docs/api_guide.md)::
+
+        POST {url}
+        {"reaction": "reactants>>product"}
+        -> {"status": "success",
+            "results": {"conditions": {
+                "Temperature": [...], "Solvent": [...],
+                "Reagent": [...], "Catalyst": [...], "Score": [...]}}}
+
+    The public service returns ranked lists. We select the highest-scoring
+    index and normalize it to the same top-1 dict as the local ASKCOS model.
+    Transport/parse failures return ``None`` so the greenness pillar can
+    degrade that step instead of failing the whole verifier.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        timeout_s: float = 60.0,
+        retries: int = 2,
+        backoff_base: float = 0.5,
+    ):
+        url = (url or "").strip()
+        if not url:
+            raise ValueError("ConditionPredictorHTTPClient requires a URL")
+        self._url = url
+        self._timeout = float(timeout_s)
+        self._retries = int(retries)
+        self._backoff_base = float(backoff_base)
+        self._session = requests.Session()
+        from requests.adapters import HTTPAdapter
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=0)
+        self._session.mount("http://", adapter)
+        self._session.mount("https://", adapter)
+
+    @property
+    def url(self) -> str:
+        return self._url
+
+    @staticmethod
+    def _get_case_insensitive(mapping: Dict[str, Any], name: str) -> Any:
+        if name in mapping:
+            return mapping[name]
+        lowered = name.lower()
+        for key, value in mapping.items():
+            if isinstance(key, str) and key.lower() == lowered:
+                return value
+        return None
+
+    @classmethod
+    def _parse_body(cls, body: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(body, dict) or body.get("status") != "success":
+            return None
+        results = body.get("results")
+        if not isinstance(results, dict):
+            return None
+        conditions = results.get("conditions")
+        if not isinstance(conditions, dict):
+            # Some deployments return the condition arrays directly under
+            # results rather than nesting them under "conditions".
+            conditions = results
+        if not isinstance(conditions, dict) or not conditions:
+            return None
+
+        def column(name: str) -> List[Any]:
+            value = cls._get_case_insensitive(conditions, name)
+            if isinstance(value, list):
+                return value
+            return []
+
+        scores = column("Score")
+        best_idx = 0
+        best_score = -math.inf
+        for i, raw in enumerate(scores):
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value) and value > best_score:
+                best_score = value
+                best_idx = i
+        if not scores:
+            best_score = 0.0
+
+        def at(name: str, default: Any = "") -> Any:
+            values = column(name)
+            if best_idx < len(values):
+                return values[best_idx]
+            return default
+
+        raw_T = at("Temperature", 25.0)
+        if raw_T is None or (isinstance(raw_T, float) and math.isnan(raw_T)):
+            T = 25.0
+        else:
+            try:
+                T = float(raw_T)
+                if not math.isfinite(T):
+                    T = 25.0
+            except (TypeError, ValueError):
+                T = 25.0
+
+        def text(name: str, default: str) -> str:
+            raw = at(name, default)
+            if raw is None:
+                return default
+            value = str(raw)
+            return default if value.strip().lower() in ("", "nan", "none") else value
+
+        return {
+            "temperature": T,
+            "solvent": text("Solvent", "unknown"),
+            "reagent": text("Reagent", ""),
+            "catalyst": text("Catalyst", ""),
+            "score": float(best_score) if math.isfinite(best_score) else 0.0,
+        }
+
+    def predict_top1(self, rxn_smiles: str) -> Optional[Dict[str, Any]]:
+        """Return the highest-scoring condition dict, or ``None`` on failure."""
+        if not rxn_smiles:
+            return None
+        payload = {"reaction": rxn_smiles}
+        last_err: Optional[Exception] = None
+        for attempt in range(self._retries + 1):
+            try:
+                resp = self._session.post(
+                    self._url,
+                    json=payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=self._timeout,
+                )
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_err = exc
+            else:
+                status = getattr(resp, "status_code", 0)
+                if 500 <= status < 600:
+                    last_err = requests.HTTPError(f"HTTP {status}")
+                elif status >= 400:
+                    logger.warning(
+                        "condition_predictor HTTP %s from %s; treating as unavailable",
+                        status, self._url,
+                    )
+                    return None
+                else:
+                    try:
+                        parsed = self._parse_body(resp.json())
+                    except ValueError as exc:
+                        logger.warning(
+                            "condition_predictor JSON parse failed (%s); unavailable",
+                            exc,
+                        )
+                        return None
+                    if parsed is None:
+                        logger.warning(
+                            "condition_predictor returned unusable body; unavailable"
+                        )
+                    return parsed
+            if attempt < self._retries:
+                time.sleep(self._backoff_base * (2 ** attempt))
+        logger.warning(
+            "condition_predictor unavailable after %d attempts (%s); returning None",
+            self._retries + 1, last_err,
+        )
+        return None
 
 
 class ConditionPredictor:

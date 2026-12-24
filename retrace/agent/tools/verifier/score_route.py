@@ -36,7 +36,11 @@ try:
     from .chem21_solvents import classify_solvent
 except ImportError:  # pragma: no cover - depends on the optional local overlay
     classify_solvent = None  # type: ignore[assignment]
-from .condition_prediction import ConditionPredictor, temperature_score
+from .condition_prediction import (
+    ConditionPredictor,
+    ConditionPredictorHTTPClient,
+    temperature_score,
+)
 from .hazardous_reagents import reagent_score
 from .llm_judge import (
     JudgeConfig,
@@ -186,6 +190,9 @@ class RouteVerifierTool(Tool):
         buyability_db: Optional[str] = None,
         legacy_csv_dir: Optional[str] = None,
         condition_model_dir: Optional[str] = None,
+        condition_http_url: Optional[str] = None,
+        condition_timeout_s: float = 60.0,
+        condition_retries: int = 2,
         carbon_fabrication_penalty: float = 0.2,
         feasibility_dispersion_lambda: float = 0.3,
         chemprice_enabled: bool = True,
@@ -294,14 +301,27 @@ class RouteVerifierTool(Tool):
         # prediction — instead of refusing to build the tool.
         self.condition = None
         self.condition_unavailable: Optional[str] = None
-        if condition_model_dir:
+        condition_url = os.environ.get("CONDITION_PREDICTOR_URL") or condition_http_url
+        if condition_url:
+            try:
+                self.condition = ConditionPredictorHTTPClient(
+                    condition_url,
+                    timeout_s=condition_timeout_s,
+                    retries=condition_retries,
+                )
+            except (ValueError, OSError) as exc:
+                self.condition_unavailable = str(exc)
+                logger.warning("condition HTTP service unavailable: %s", exc)
+        elif condition_model_dir:
             try:
                 self.condition = ConditionPredictor(condition_model_dir)
             except (ImportError, FileNotFoundError, OSError) as exc:
                 self.condition_unavailable = str(exc)
                 logger.warning("condition model unavailable: %s", exc)
         else:
-            self.condition_unavailable = "condition_model_dir not configured"
+            self.condition_unavailable = (
+                "condition_http_url and condition_model_dir not configured"
+            )
 
         # Whole-route LLM judge — feasibility safety net. Built lazily so the
         # LLM client is only constructed when the judge actually fires.
@@ -1066,6 +1086,19 @@ class RouteVerifierTool(Tool):
                              "(optional ASKCOS condition model not installed)")
                 continue
             cond = self.condition.predict_top1(rxn_smi)
+            if cond is None:
+                per_step.append({
+                    "step": i,
+                    "atom_economy": round(ae, 4),
+                    "error": "condition prediction unavailable: "
+                             "condition service returned no usable prediction",
+                })
+                per_step_scores.append(0.0)
+                notes.append(
+                    f"step {i}: condition prediction unavailable "
+                    "(condition service returned no usable prediction)"
+                )
+                continue
 
             if classify_solvent is not None:
                 solv_class, solv_score = classify_solvent(cond.get("solvent", "") or "")

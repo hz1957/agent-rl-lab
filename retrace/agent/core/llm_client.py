@@ -875,8 +875,19 @@ class LLMClient:
                                   status, attempt + 1, self.max_retries, e, wait)
                     time.sleep(wait)
                 else:
+                    body = ""
+                    try:
+                        body = e.response.text[:800] if e.response is not None else ""
+                    except Exception:
+                        pass
+                    logger.error("chat HTTP %s body=%s", status, body)
                     raise
             except requests.RequestException as e:
+                last_error = e
+                self._reset_session()
+                wait = min(30.0, self.retry_delay * (2 ** attempt))
+                logger.warning("Request error (attempt %d/%d): %s. Retrying in %.1fs",
+                              attempt + 1, self.max_retries, e, wait)
                 last_error = e
                 self._reset_session()
                 wait = min(30.0, self.retry_delay * (2 ** attempt))
