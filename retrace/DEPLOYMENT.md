@@ -18,7 +18,7 @@
 
 ## 1. 准备环境与资产
 
-从仓库根目录进入 `retrace/agent`，后续命令均从这里执行。
+安装 `uv` 并克隆本仓库。从仓库根目录进入 `retrace/agent`，后续命令均从这里执行。
 
 ```bash
 cd retrace/agent
@@ -78,11 +78,13 @@ uv pip install --python .venv-rxngraphormer/bin/python \
   --host 127.0.0.1 --port 8030 --device cuda:0
 ```
 
-服务默认读取 `../assets/rxngraphormer/USPTO_full/parameters.json`、同目录下的 `model/valid_checkpoint.pt` 和 `../assets/rxngraphormer/dataset/USPTO_full/vocab_smiles.txt`。文件放在其他位置时可传 `--config`、`--checkpoint` 和 `--vocab`。没有 GPU 时可以用 `--device cpu` 做功能验证。服务仅绑定回环地址，远程评估 worker 需要能访问其配置里的单步地址。
+服务默认读取 `../assets/rxngraphormer/USPTO_full/parameters.json`、同目录下的 `model/valid_checkpoint.pt` 和 `../assets/rxngraphormer/dataset/USPTO_full/vocab_smiles.txt`。文件放在其他位置时可传 `--config`、`--checkpoint` 和 `--vocab`。没有 GPU 时可以用 `--device cpu` 做功能验证。服务默认端口是 `8010`，上面的命令显式使用 `8030`，与下文 YAML 一致。
+
+`127.0.0.1:8030` 只适合同机 worker。跨机时可在 worker 上运行 `ssh -N -L 127.0.0.1:8030:127.0.0.1:8030 user@model-host`，继续使用同一个 URL。服务没有内置鉴权，应保持回环绑定或通过受限的内网入口访问。
 
 ## 3. 配置 ReTRACE
 
-将 `deployment.local.yaml` 改为以下内容，把 `llm.base_url` 换成已授权网关的 API base。网关使用不同的 served model ID 时，同步修改三个 `model` 字段。将密钥注入 `LLM_API_KEY`，也可从 `.env.example` 复制出 `.env` 并在本地填写。YAML 中的相对路径以 `retrace/agent` 为基准。
+将 `deployment.local.yaml` 改为以下内容，把 `llm.base_url` 换成已授权网关的 API base。路线复审和可行性评审在各自 `base_url` 留空时共用主网关。网关使用不同的 served model ID 时，同步修改三个 `model` 字段。将密钥注入 `LLM_API_KEY`，或从 `.env.example` 复制出 `retrace/agent/.env` 并在该目录启动。YAML 中的相对路径以 `retrace/agent` 为基准。
 
 ```yaml
 llm:
@@ -116,6 +118,8 @@ verifier:
     enamine_index: null
     buyability_db: null
     legacy_csvs: null
+    chemprice:
+      enabled: true
   greenness:
     condition_http_url: https://cadd.iddd.group/retroplanner/api/condition_predictor
     condition_timeout_s: 60.0
@@ -123,11 +127,13 @@ verifier:
     condition_model_dir: null
 ```
 
+本次配置保留了默认的 `chemprice.enabled: true`。缺少定价客户端或供应商凭据时，叶子采购评分先查本地采购数据，查不到再用 RDKit 启发式估价。若要只按可购性给叶子打 0/1 分，设 `verifier.cost.chemprice.enabled: false`。若要查询供应商报价，配置 `verifier.cost.chemprice.verifier_repo` 和 MolPort 或 ChemSpace 凭据。`verifier.cost.legacy_csvs: ../assets/stocks` 可让这两种模式都使用本地库存 CSV。
+
 部署前检查已有环境变量。`RETROPLANNER_HTTP_URLS` 和 `RETROPLANNER_HTTP_URL` 会覆盖共享单步地址，`RINGBREAKER_API_URL` 和大小写敏感的 `RXNGraphormer_URL` 会覆盖各自的单步地址。`REACTION_RATER_URL`、`CONDITION_PREDICTOR_URL`、`RETRO_TEMPLATE_DATASET_DIR` 同样优先于 YAML。只在本地保留 `deployment.local.yaml`、`.env` 和下载的资产。
 
 ## 4. 验证与排障
 
-先检查配置，再在另一个终端验证本地服务。`check-config` 只校验配置格式和必填项。`/health` 应返回 `ready: true`，阿司匹林单步请求应返回 `status: success` 和非空的 `one_step_results.reactants`。
+先检查配置，再在另一个终端验证本地服务。`check-config` 离线校验合并后的配置，包括主模型 ID、启用的引擎及其运行模式、所用端点的 URL。服务连通性、凭据是否有效和本地资产是否齐备需要单独确认。`/health` 应返回 `ready: true`，阿司匹林单步请求应返回 `status: success` 和非空的 `one_step_results.reactants`。
 
 ```bash
 uv run --locked python main.py check-config --config deployment.local.yaml
