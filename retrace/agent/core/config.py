@@ -75,6 +75,7 @@ BASE_CONFIG: dict[str, Any] = {'llm': {'base_url': None,
                               'pistachio_ringbreaker'],
                   'chembart_url': None,
                   'pistachio_ringbreaker_url': None,
+                  'rxngraphormer_url': None,
                   'retroplanner_http_url': None,
                   'retroplanner_http_urls': [],
                   'retroplanner_http_weights': [],
@@ -165,7 +166,10 @@ BASE_CONFIG: dict[str, Any] = {'llm': {'base_url': None,
                                      'verifier_repo': None,
                                      'timeout_s': 18,
                                      'cache_ttl_days': 30}},
-              'greenness': {'condition_model_dir': 'tools/condition_predictor'}}}
+              'greenness': {'condition_http_url': None,
+                            'condition_timeout_s': 60.0,
+                            'condition_retries': 2,
+                            'condition_model_dir': 'tools/condition_predictor'}}}
 
 
 THINKING_PRESETS: dict[str, dict[str, Any]] = {

@@ -153,9 +153,28 @@ Request: `{"reaction": "O=C(c1ccccc1)c1ccccc1.O>>OC(c1ccccc1)c1ccccc1"}`
 ```
 
 Condition models: `rcr` (Reaction Condition Recommendation) and `parrot` (if
-deployed as a separate container). `score_route`'s greenness pillar uses this
-endpoint only when a condition model is configured; otherwise it reports the
-component as unavailable.
+deployed as a separate container). Responses are ranked candidate lists:
+ReTRACE selects the entry with the highest `Score` and normalizes it to the
+top-1 shape (`temperature`, `solvent`, `reagent`, `catalyst`, `score`).
+
+ReTRACE's `score_route` greenness pillar calls this endpoint when
+`verifier.greenness.condition_http_url` is set (or when the
+`CONDITION_PREDICTOR_URL` environment variable is set, which takes
+precedence). `condition_timeout_s` (default 60) and `condition_retries`
+(default 2) control transport behavior. When no HTTP URL is configured,
+ReTRACE falls back to the local ASKCOS model at `condition_model_dir`.
+Transport or payload failures return no prediction; the affected step is
+reported as `condition prediction unavailable`, scored 0, and the greenness
+pillar marks itself degraded rather than failing the route. Example:
+
+```yaml
+verifier:
+  greenness:
+    condition_http_url: https://cadd.iddd.group/retroplanner/api/condition_predictor
+    condition_timeout_s: 60.0
+    condition_retries: 2
+    condition_model_dir: null
+```
 
 ## 4. `reaction_rater`
 

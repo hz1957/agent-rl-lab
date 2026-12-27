@@ -34,6 +34,30 @@ def _canonicalize(s: str) -> str:
         return s
 
 
+# ── molbloom filter loading guard ────────────────────────────────────────
+# molbloom.buy() implicitly downloads a ~2GB bloom filter from Dropbox when
+# the cached file is absent, with no timeout, and its module-global filter
+# cache is not thread-safe. Guard both: only use an already-cached filter,
+# and serialize buy() so parallel workers never load it concurrently.
+_molbloom_lock = threading.Lock()
+
+
+def _molbloom_filter_path(
+    cache_dir: Optional[str] = None, catalog: str = "zinc20"
+) -> Path:
+    if cache_dir is None:
+        try:
+            import molbloom
+            cache_dir = getattr(molbloom, "_DEFAULT_PATH", None)
+        except Exception:
+            cache_dir = None
+        if not cache_dir:
+            cache_dir = os.path.join(
+                os.path.expanduser("~"), ".cache", "molbloom"
+            )
+    return Path(cache_dir) / f"{catalog}.bloom"
+
+
 # ── Enamine pickle index singleton ───────────────────────────────────────
 _enamine_index: Optional[Dict[str, Dict[str, Any]]] = None
 _enamine_lock = threading.Lock()
@@ -139,11 +163,13 @@ class BuyabilityChain:
         buyability_db: Optional[str] = None,
         legacy_csv_dir: Optional[str] = None,
         use_molbloom: bool = True,
+        molbloom_cache_dir: Optional[str] = None,
     ):
         self.enamine_pkl = enamine_pkl
         self.buyability_db = buyability_db
         self.legacy_csv_dir = legacy_csv_dir
         self.use_molbloom = use_molbloom
+        self.molbloom_cache_dir = molbloom_cache_dir
 
     def lookup(self, smiles: str) -> Dict[str, Any]:
         """Return ``{smiles, source, catalog_id}`` (canonical input)."""
@@ -164,7 +190,15 @@ class BuyabilityChain:
         if self.use_molbloom:
             try:
                 import molbloom
-                if molbloom.buy(canon, catalog="zinc20"):
+                filter_path = _molbloom_filter_path(self.molbloom_cache_dir)
+                if not filter_path.is_file():
+                    raise FileNotFoundError(
+                        f"molbloom zinc20 filter missing at {filter_path} "
+                        "(on-demand download disabled; pre-populate the cache)"
+                    )
+                with _molbloom_lock:
+                    hit = molbloom.buy(canon, catalog="zinc20")
+                if hit:
                     return {"smiles": canon, "source": "molbloom", "catalog_id": None}
             except Exception as exc:
                 # Don't fail the lookup, but DO surface that the molbloom path

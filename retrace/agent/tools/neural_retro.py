@@ -599,6 +599,7 @@ class NeuralRetroTool(Tool):
         template_relevance_url: Optional[str] = None,
         chembart_url: Optional[str] = None,
         pistachio_ringbreaker_url: Optional[str] = None,
+        rxngraphormer_url: Optional[str] = None,
         topk: int = 10,
         per_engine_topk: int = 50,
         per_engine_caps: Optional[Dict[str, int]] = None,
@@ -709,13 +710,14 @@ class NeuralRetroTool(Tool):
         # rxngraphormer (HTTP-only)
         if "rxngraphormer" in engines:
             mode = engine_modes["rxngraphormer"]
-            if http_client is None:
+            rxng_client = client(rxngraphormer_url) if rxngraphormer_url else http_client
+            if rxng_client is None:
                 raise ValueError(
-                    "rxngraphormer engine_mode requires HTTP but "
-                    "retroplanner_http_url is not set"
+                    "rxngraphormer engine_mode requires HTTP but neither "
+                    "rxngraphormer_url nor retroplanner_http_url is set"
                 )
             self._engines["rxngraphormer"] = _RXNGraphormerHTTPEngine(
-                http_client=http_client,
+                http_client=rxng_client,
                 engine_mode=mode,
             )
 

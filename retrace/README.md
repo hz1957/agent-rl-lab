@@ -27,6 +27,8 @@ The repository contains code only: no benchmark inputs, reference routes, run ou
 
 ## Configure a deployment
 
+For the mixed local and hosted service setup in this workspace, see the [ReTRACE deployment guide](DEPLOYMENT.md).
+
 Use Python 3.11 or later and uv. Each harness has its own lockfile. From a clean checkout:
 
 ```bash

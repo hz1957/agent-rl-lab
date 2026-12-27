@@ -145,6 +145,7 @@ class NeuralRetroConfig(BaseModel):
     engines: list[str] = Field(default_factory=list)
     chembart_url: str | None = None
     pistachio_ringbreaker_url: str | None = None
+    rxngraphormer_url: str | None = None
     retroplanner_http_url: str | list[str] | None = None
     retroplanner_http_urls: list[str] = Field(default_factory=list)
     retroplanner_http_weights: list[int] = Field(default_factory=list)

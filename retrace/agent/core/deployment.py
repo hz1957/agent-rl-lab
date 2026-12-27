@@ -27,6 +27,7 @@ def retroplanner_urls(neural):
 ENGINE_ENDPOINTS = {
     "chembart": ("chembart_url", "CHEMBART_API_URL"),
     "pistachio_ringbreaker": ("pistachio_ringbreaker_url", "RINGBREAKER_API_URL"),
+    "rxngraphormer": ("rxngraphormer_url", "RXNGraphormer_URL"),
 }
 
 
@@ -50,7 +51,7 @@ def _valid_url(value):
 
 def shared_engines(neural):
     engines = set(neural.get("engines", ["graph_retrosyn", "rxngraphormer", *ENGINE_ENDPOINTS]))
-    return (engines & {"graph_retrosyn", "rxngraphormer"}) | {
+    return (engines & {"graph_retrosyn"}) | {
         engine for engine in engines & ENGINE_ENDPOINTS.keys() if not engine_url(neural, engine)
     }
 
@@ -115,6 +116,11 @@ def validate_deployment(config):
         judge = _block(feas, "judge", "verifier.feasibility.judge")
         if _enabled(judge, "verifier.feasibility.judge", True) and judge.get("base_url"):
             endpoint("verifier.feasibility.judge.base_url", judge["base_url"])
+        greenness = _block(verifier, "greenness", "verifier.greenness")
+        condition_url = (os.getenv("CONDITION_PREDICTOR_URL")
+                         or greenness.get("condition_http_url"))
+        if condition_url:
+            endpoint("verifier.greenness.condition_http_url", condition_url)
 
     neural = config.get("neural_retro", {})
     if neural.get("enabled", False):

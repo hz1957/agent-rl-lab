@@ -40,4 +40,10 @@ verifier:
     chemprice:
       verifier_repo: null           # Compatible external vendor-pricing client
   greenness:
+    # External ChemEnzyRetroPlanner condition_predictor service. Wins over the
+    # local condition_model_dir below; CONDITION_PREDICTOR_URL overrides both.
+    condition_http_url: https://cadd.iddd.group/retroplanner/api/condition_predictor
+    condition_timeout_s: 60.0
+    condition_retries: 2
+    # Local ASKCOS condition model fallback when condition_http_url is unset.
     condition_model_dir: tools/condition_predictor
