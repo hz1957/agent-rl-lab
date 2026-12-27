@@ -25,7 +25,7 @@ POINT_SCHEMA = {
 OPTIONS = {"temperature": 0, "num_ctx": 4096, "num_predict": 128}
 
 
-def request_click(ollama_url, model, prompt, screenshot_path):
+def request_action(ollama_url, model, prompt, screenshot_path, *, schema=POINT_SCHEMA):
     payload = {
         "model": model,
         "messages": [{
@@ -33,7 +33,7 @@ def request_click(ollama_url, model, prompt, screenshot_path):
             "content": prompt,
             "images": [base64.b64encode(screenshot_path.read_bytes()).decode("ascii")],
         }],
-        "format": POINT_SCHEMA,
+        "format": schema,
         "options": OPTIONS,
         "stream": False,
     }
@@ -47,18 +47,26 @@ def request_click(ollama_url, model, prompt, screenshot_path):
         return json.load(response)
 
 
-def parse_click(raw_output, screenshot_size):
-    point = json.loads(raw_output)
+def parse_click_point(point, screenshot_size, *, with_target=False):
+    expected_keys = {"x", "y", "target"} if with_target else {"x", "y"}
     if (
         not isinstance(point, dict)
-        or point.keys() != POINT_SCHEMA["properties"].keys()
-        or any(type(value) is not int or not 0 <= value <= COORDINATE_MAX for value in point.values())
+        or point.keys() != expected_keys
+        or any(type(point[axis]) is not int or not 0 <= point[axis] <= COORDINATE_MAX for axis in ("x", "y"))
     ):
-        raise ValueError("expected an object with integer x and y coordinates in [0, 1000]")
+        raise ValueError(f"expected fields {sorted(expected_keys)} with integer coordinates in [0, 1000]")
+    if with_target:
+        target = point["target"]
+        if not isinstance(target, str) or not target.strip() or len(target) > 64:
+            raise ValueError("expected target to be a non-empty description of at most 64 characters")
     width, height = screenshot_size
     x = round(point["x"] * (width - 1) / COORDINATE_MAX)
     y = round(point["y"] * (height - 1) / COORDINATE_MAX)
     return point, x, y
+
+
+def parse_click(raw_output, screenshot_size):
+    return parse_click_point(json.loads(raw_output), screenshot_size)
 
 
 def run_episode(env, args):
@@ -84,7 +92,7 @@ def run_episode(env, args):
         "reward": None,
     }
     try:
-        response = request_click(args.ollama_url, args.model, prompt, screenshot_path)
+        response = request_action(args.ollama_url, args.model, prompt, screenshot_path)
     except OSError as error:
         return dict(report, status="inference_error", error=str(error))
 

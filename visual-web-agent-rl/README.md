@@ -1,6 +1,6 @@
 # Visual Web Agent RL
 
-先用 **BrowserGym + MiniWoB++** 跑通通用视觉 Web Agent 的多轮在线训练。按单机 Linux、**4 张 H20（假设每张 96 GB）**规划。第一项交付是可复跑的冻结基座与均匀采样 GRPO 对照，包括浏览轨迹、环境评分和训练日志。当前已通过首道 MiniWoB++ 环境验收和 Qwen3-VL-4B 单题推理。
+先用 **BrowserGym + MiniWoB++** 跑通通用视觉 Web Agent 的多轮在线训练。按单机 Linux、**4 张 H20（假设每张 96 GB）**规划。第一项交付是可复跑的冻结基座与均匀采样 GRPO 对照，包括浏览轨迹、环境评分和训练日志。当前已用 Qwen3-VL-4B 验证顺序点击和输入文本的多轮交互。
 
 ## Agent、环境、Benchmark 和 Harness
 
@@ -58,9 +58,10 @@ git -C .local/miniwob-plusplus checkout --detach 7fd85d71a4b60325c6585396ec4f483
 |---|---|---|
 | 1 | `click-test` | 同一任务分别执行正确点击和空白点击，检查终止、步数截断和奖励。记录截图和动作。连续重置时状态隔离 |
 | 2 | `click-shape`、`click-color` | 检查截图像素、视口和点击坐标一致。冻结模型能提交合法动作 |
-| 3 | `click-button-sequence`、`form-sequence` | 回放多轮轨迹，确认点击、输入和状态变化，记录真实的模型决策轮数 |
+| 3 | `click-button-sequence`、`enter-text` | 验证顺序点击，以及点击输入框、打字、提交 |
+| 4 | `form-sequence` | 验证拖拽滑块、点选复选框和提交 |
 
-第一版给 Agent 任务指令、截图和动作历史，使用坐标点击、键盘输入和必要的滚动。模型输出经过解析和参数校验再交给 BrowserGym。对任务 ID、种子、步骤与单步超时做统一配置。用 BrowserGym 适配层返回的任务评分，同时记录底层奖励和终止原因。浏览器崩溃、页面加载失败等基础设施故障单独统计。执行到任务步数上限仍未完成计为失败。
+Agent 支持坐标点击、输入文本、按键、滚动、拖拽和鼠标移动。模型输出经过解析和参数校验再交给 BrowserGym。对任务 ID、种子、步骤与单步超时做统一配置。用 BrowserGym 适配层返回的任务评分，同时记录底层奖励和终止原因。浏览器崩溃、页面加载失败等基础设施故障单独统计。执行到任务步数上限仍未完成计为失败。
 
 ### 单题模型验收
 
@@ -77,7 +78,77 @@ $miniwobCommit = '7fd85d71a4b60325c6585396ec4f48377d049838'
 
 **本机实测。** 在 RTX 3070 Laptop GPU 上通过 Ollama 运行 Qwen3-VL-4B-Instruct 官方 GGUF，语言权重为 Q4_K_M，视觉编码权重为 FP16。种子 0 下模型输出 `{"x": 216, "y": 790}`，映射为 `mouse_click(107, 253)`，BrowserGym 返回 `reward=1.0` 和 `terminated=true`。复用本机已导入的模型时，在上述脚本命令后加 `--ollama-url http://127.0.0.1:21434 --model qwen3-vl-local:4b-instruct`。[Qwen 官方 GGUF](https://modelscope.cn/models/Qwen/Qwen3-VL-4B-Instruct-GGUF)
 
-## 第二阶段 · 4 张 H20 上测冻结基线
+### 多轮 Agent loop
+
+每轮把原始任务指令、当前截图、动作历史和输入框焦点状态发给模型。六种工具共用一份 JSON Schema，模型每轮自己选一个。下一轮使用 `env.step()` 返回的新截图。[工具定义](scripts/miniwob_actions.py) · [多轮脚本](scripts/run_qwen_agent_loop.py)
+
+| 工具 | 模型输出 | Python 执行 |
+|---|---|---|
+| `click` | `action`、模型预测的 `target` 和归一化坐标 `x, y` | 把坐标换算为截图像素，再调用 `mouse_click` |
+| `type` | `action` 和要输入的 `text` | 检查是否有可编辑字段获得焦点，再调用 `keyboard_type` |
+| `press` | `action` 和 `key` | 校验后调用 `keyboard_press`，支持 Tab、Enter、方向键等 |
+| `scroll` | `action`、归一化滚动位置 `x, y` 和有符号的截图像素增量 `dx, dy` | 调用 `scroll_at` |
+| `drag` | `action`、归一化起点 `from_x, from_y` 和终点 `to_x, to_y` | 把两个点换算为截图像素，再调用 `mouse_drag_and_drop` |
+| `move` | `action` 和归一化坐标 `x, y` | 调用 `mouse_move`，用于悬停等操作 |
+
+焦点状态取自浏览器，只告诉模型 `type` 当前能否执行。没有焦点时，脚本会记录被拒绝的打字请求，模型可在下一轮根据报错和截图重新选择动作。
+
+复用上述本机 Ollama 服务时，在项目目录运行。
+
+```powershell
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path (Get-Location).Path '.local\playwright'
+$miniwobCommit = '7fd85d71a4b60325c6585396ec4f48377d049838'
+.venv\Scripts\python.exe scripts\run_qwen_agent_loop.py `
+    --miniwob-dir ".local/MiniWoB-plusplus-$miniwobCommit" `
+    --model qwen3-vl-local:4b-instruct --ollama-url http://127.0.0.1:21434 `
+    --task enter-text --seed 0 --max-steps 6 --output-dir .local/qwen-enter-text-final-seed0
+```
+
+每轮保存模型输入的截图、模型原始输出、实际点击、奖励和执行后的截图。Python 在任务结束、环境截断或达到步数上限时停止。非法坐标和调用错误单独记录。奖励用于评测，由 Python 记录。
+
+用 `enter-text` 验证模型能自行选择点击输入框、输入文字、点击提交。也可以用同一工具集跑 `click-button-sequence`，验证模型能连续两次选择点击。切换任务或种子时，可用 `--output-dir` 分开保存结果。
+
+最初的点击和打字工具集已在本机 Qwen3-VL-4B 上验证。扩展后的工具集用实际浏览器操作单独验收。按 Tab 使输入框获得焦点，滚轮改变选择列表的滚动位置，拖动小方块到大方块内并提交可获得奖励，移动鼠标可打开子菜单。六道代表题的模型试跑保存在 `.local/miniwob-tools-pilot/`。
+
+试跑中，`drag-box` 的模型轨迹首步已把小方块放进目标，之后重复拖拽且没有提交，属于模型决策失败。单独复验 `click-scroll-list` 的种子 0 时，普通点击会取消上一项选择，按住 Ctrl 再点击可保留两项并获得奖励。当前工具还缺少这种组合点击，属于已确认的工具缺口。
+
+## 第二阶段 · 冻结模型基线
+
+### 本机三题评测
+
+先在同一个冻结模型上跑 `click-test`、`click-button-sequence` 和 `enter-text`，每题种子为 0–9。每局重新启动环境，使用同一套工具、提示词模板和解码配置。默认最多决策 6 次，整局时间预算为 120 秒。[批量评测入口](scripts/run_miniwob_baseline.py)
+
+```powershell
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path (Get-Location).Path '.local\playwright'
+$miniwobCommit = '7fd85d71a4b60325c6585396ec4f48377d049838'
+.venv\Scripts\python.exe scripts\run_miniwob_baseline.py `
+    --miniwob-dir ".local/MiniWoB-plusplus-$miniwobCommit" `
+    --model qwen3-vl-local:4b-instruct --ollama-url http://127.0.0.1:21434
+```
+
+脚本每局启动一个独立进程。超时会结束该进程，记录 `episode_timeout` 后继续评测。默认结果保存到新的 `.local/baseline-<时间戳>/`，也可用 `--output-dir` 指定新目录。每局有截图、原始模型输出、执行动作和日志，汇总写到 `summary.md` 和 `summary.json`。
+
+成功率以可评分的局数为分母。任务未完成、得分为 0 或模型输出无法解析，都算任务失败。模型服务异常、环境执行错误和整局超时单独计数。表中的平均耗时基于可评分的局。模型时间包括请求等待，环境时间包括重置、查询焦点状态和执行 `env.step()`，整局时间另计进程启动、文件保存和收尾。
+
+本机首次跑完 30 局，28 局通过、1 局任务失败、1 局推理异常。可评分的 29 局中，单击题为 10/10，顺序点击为 9/10，文本输入为 9/9。推理异常由本机 Ollama 的 CUDA 显存不足引起，使用同样设置单独复跑后通过。首轮和复跑结果分别保存在 `.local/miniwob-baseline-3x10/` 与 `.local/miniwob-baseline-retry-enter-text-seed1/`。
+
+### 全量单种子评测
+
+批量脚本从 BrowserGym 的注册表发现任务，并检查对应 HTML 是否存在。当前版本注册了 125 种任务模板。`--list-tasks` 可查看任务清单。`--tasks all --seeds 0` 运行全部注册任务，每种跑一局。脚本在每局结束后更新汇总文件，并在 `summary.json` 记录各工具的实际调用次数。
+
+```powershell
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path (Get-Location).Path '.local\playwright'
+$miniwobCommit = '7fd85d71a4b60325c6585396ec4f48377d049838'
+.venv\Scripts\python.exe scripts\run_miniwob_baseline.py `
+    --miniwob-dir ".local/MiniWoB-plusplus-$miniwobCommit" `
+    --model qwen3-vl-local:4b-instruct --ollama-url http://127.0.0.1:21434 `
+    --tasks all --seeds 0 --max-steps 8 --episode-timeout 120 `
+    --output-dir .local/miniwob-all-seed0
+```
+
+全量评测衡量当前六种工具下的端到端表现。模型选错目标、达到步数上限、评分失败和运行故障可以从轨迹区分。缺少哪种操作需要对照题面和页面行为确认，单凭 `reward=0` 无法判定工具缺口。
+
+### 在 H20 上扩大评测
 
 | 项目 | 起始配置 |
 |---|---|
