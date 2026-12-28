@@ -268,6 +268,11 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
             return p if os.path.isabs(p) else os.path.join(base_dir, p)
 
         cost_cfg = verifier_cfg.get("cost", {}) or {}
+        legacy_csv_dir = _abs(cost_cfg.get("legacy_csvs"))
+        # Explicit verifier.cost.legacy_csvs wins; otherwise reuse the stock
+        # CSVs configured for check_buyability so cost scoring and buyability
+        # lookups see the same catalog.
+        legacy_csv_files = None if legacy_csv_dir else (list(stock_files.values()) or None)
         green_cfg = verifier_cfg.get("greenness", {}) or {}
         feas_cfg = verifier_cfg.get("feasibility", {}) or {}
         judge_cfg_raw = feas_cfg.get("judge", {}) or {}
@@ -360,7 +365,8 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
             rater_retries=int((feas_cfg.get("rater") or {}).get("retries", 2)),
             enamine_pkl=_abs(cost_cfg.get("enamine_index")),
             buyability_db=_abs(cost_cfg.get("buyability_db")),
-            legacy_csv_dir=_abs(cost_cfg.get("legacy_csvs")),
+            legacy_csv_dir=legacy_csv_dir,
+            legacy_csv_files=legacy_csv_files,
             condition_http_url=(os.environ.get("CONDITION_PREDICTOR_URL")
                                 or green_cfg.get("condition_http_url")),
             condition_timeout_s=float(green_cfg.get("condition_timeout_s", 60.0)),
@@ -400,10 +406,13 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
             chain_source = "verifier"
         else:
             cost_cfg_local = (config.get("verifier", {}) or {}).get("cost", {}) or {}
+            legacy_dir_local = _abs_eb(cost_cfg_local.get("legacy_csvs"))
+            legacy_files_local = None if legacy_dir_local else (list(stock_files.values()) or None)
             buyability_chain = BuyabilityChain(
                 enamine_pkl=_abs_eb(cost_cfg_local.get("enamine_index")),
                 buyability_db=_abs_eb(cost_cfg_local.get("buyability_db")),
-                legacy_csv_dir=_abs_eb(cost_cfg_local.get("legacy_csvs")),
+                legacy_csv_dir=legacy_dir_local,
+                legacy_csv_files=legacy_files_local,
             )
             chain_source = "standalone"
         registry.register(ExploreBranchesTool(

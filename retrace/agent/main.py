@@ -146,9 +146,19 @@ def _benchmark_indices_from_args(args) -> list[int] | None:
 
 
 def _cmd_check_config(args) -> int:
-    _config_from_args(args)
-    print("Deployment configuration valid (no services contacted).")
-    return 0
+    config = _config_from_args(args)
+    if not getattr(args, "online", False):
+        print("Deployment configuration valid (no services contacted).")
+        return 0
+    from core.online_check import run_online_checks
+
+    results = run_online_checks(config, timeout=getattr(args, "timeout", 5.0))
+    for result in results:
+        print(f"[{result.status.upper()}] {result.name}: {result.detail}")
+    failed = sum(1 for r in results if r.status == "fail")
+    warned = sum(1 for r in results if r.status == "warn")
+    print(f"Online checks: {len(results) - failed - warned} ok, {warned} warn, {failed} fail.")
+    return 1 if failed else 0
 
 
 def _cmd_run(args) -> int:
@@ -332,8 +342,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Chemoenzymatic Retrosynthesis Agent")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    check = sub.add_parser("check-config", help="Validate deployment settings offline.")
+    check = sub.add_parser(
+        "check-config",
+        help="Validate deployment settings offline (or with --online, probe services/assets).",
+    )
     _add_config_args(check)
+    check.add_argument(
+        "--online",
+        action="store_true",
+        help="Contact configured services and verify local assets/credentials.",
+    )
+    check.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="Per-endpoint timeout in seconds for --online probes.",
+    )
     check.set_defaults(func=_cmd_check_config)
 
     run_p = sub.add_parser("run", help="Run the agent on one target SMILES.")
@@ -381,13 +405,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     import sys
 
     if not sys.stdout.isatty():
         C.disable()
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if getattr(args, "trace", False):
         level = logging.WARNING
     else:

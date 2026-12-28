@@ -18,7 +18,7 @@ import pickle
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -105,30 +105,48 @@ def _ensure_buyability_indexes(db_path: str, conn: sqlite3.Connection) -> None:
         _buyability_indexed_paths.add(db_path)
 
 
-# ── Legacy CSV stocks singleton ──────────────────────────────────────────
-_legacy_set: Optional[Set[str]] = None
+# ── Legacy CSV stocks (cached per resolved path set) ─────────────────────
+_legacy_cache: Dict[Tuple[str, ...], Set[str]] = {}
 _legacy_lock = threading.Lock()
 
 
-def _load_legacy_csvs(csv_dir: str) -> Set[str]:
-    """Aggregate canonical SMILES from CSVs in the legacy building-block directory.
+def _legacy_csv_paths(source: str | Iterable[str]) -> List[Path]:
+    """Expand a directory path or an iterable of file/dir paths into CSVs."""
+    if isinstance(source, (str, os.PathLike)):
+        sources = [source]
+    else:
+        sources = list(source)
+    paths: List[Path] = []
+    for raw in sources:
+        p = Path(raw).expanduser()
+        if p.is_dir():
+            paths.extend(sorted(p.glob("*.csv")))
+        elif p.is_file() and p.suffix.lower() == ".csv":
+            paths.append(p)
+    return paths
 
-    Only reads files that exist. Each CSV is expected to have a column whose
-    header is one of {smiles, canonical_smiles, smi}; if not, the first column
-    is used. Empty or missing dir → empty set.
+
+def _load_legacy_csvs(source: str | Iterable[str]) -> Set[str]:
+    """Aggregate canonical SMILES from legacy building-block CSVs.
+
+    ``source`` may be a directory (all ``*.csv`` inside) or an iterable of
+    CSV files/directories. Each CSV is expected to have a column whose header
+    is one of {smiles, canonical_smiles, smi}; if not, the first column is
+    used. Missing paths are ignored.
     """
-    global _legacy_set
-    if _legacy_set is not None:
-        return _legacy_set
+    if isinstance(source, (str, os.PathLike)):
+        key_parts = [str(Path(source).expanduser().resolve())]
+    else:
+        key_parts = [str(Path(p).expanduser().resolve()) for p in source]
+    key = tuple(sorted(set(key_parts)))
+    if not key:
+        return set()
     with _legacy_lock:
-        if _legacy_set is not None:
-            return _legacy_set
+        cached = _legacy_cache.get(key)
+        if cached is not None:
+            return cached
         out: Set[str] = set()
-        d = Path(csv_dir)
-        if not d.exists():
-            _legacy_set = out
-            return _legacy_set
-        for csv_path in d.glob("*.csv"):
+        for csv_path in _legacy_csv_paths(key):
             try:
                 with open(csv_path, newline="", encoding="utf-8", errors="ignore") as fh:
                     reader = csv.reader(fh)
@@ -147,8 +165,8 @@ def _load_legacy_csvs(csv_dir: str) -> Set[str]:
                 logger.debug("Skipping CSV %s: %s", csv_path, exc)
                 continue
         logger.info("Loaded legacy stocks: %d unique canonical SMILES", len(out))
-        _legacy_set = out
-        return _legacy_set
+        _legacy_cache[key] = out
+        return out
 
 
 # ── Public interface ─────────────────────────────────────────────────────
@@ -162,12 +180,14 @@ class BuyabilityChain:
         enamine_pkl: Optional[str] = None,
         buyability_db: Optional[str] = None,
         legacy_csv_dir: Optional[str] = None,
+        legacy_csv_files: Optional[Sequence[str]] = None,
         use_molbloom: bool = True,
         molbloom_cache_dir: Optional[str] = None,
     ):
         self.enamine_pkl = enamine_pkl
         self.buyability_db = buyability_db
         self.legacy_csv_dir = legacy_csv_dir
+        self.legacy_csv_files = list(legacy_csv_files) if legacy_csv_files else None
         self.use_molbloom = use_molbloom
         self.molbloom_cache_dir = molbloom_cache_dir
 
@@ -248,8 +268,13 @@ class BuyabilityChain:
                 logger.debug("buyability DB lookup failed for %s: %s", canon, exc)
 
         # 4. Legacy CSV stocks
-        if self.legacy_csv_dir:
-            stocks = _load_legacy_csvs(self.legacy_csv_dir)
+        if self.legacy_csv_dir or self.legacy_csv_files:
+            sources: List[str] = []
+            if self.legacy_csv_dir:
+                sources.append(self.legacy_csv_dir)
+            if self.legacy_csv_files:
+                sources.extend(self.legacy_csv_files)
+            stocks = _load_legacy_csvs(sources)
             if canon in stocks:
                 return {"smiles": canon, "source": "legacy_csv", "catalog_id": None}
 

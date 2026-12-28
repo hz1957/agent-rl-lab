@@ -100,11 +100,23 @@ def _is_responses_model(model: str) -> bool:
 
 
 # Exported settings take precedence over local dotenv entries.
-def _load_dotenv_once() -> None:
+def _load_dotenv_once(here: str | None = None) -> None:
     if os.environ.get("_AGENT_DOTENV_LOADED"):
         return
-    here = os.path.dirname(os.path.abspath(__file__))
-    for cand in (os.path.join(here, ".env"), ".env"):
+    here = os.path.abspath(here or os.path.dirname(os.path.abspath(__file__)))
+    agent_root = os.path.dirname(here)
+    candidates = []
+    seen = set()
+    for cand in (
+        os.path.join(here, ".env"),
+        os.path.join(agent_root, ".env"),
+        os.path.abspath(".env"),
+    ):
+        if cand in seen:
+            continue
+        seen.add(cand)
+        candidates.append(cand)
+    for cand in candidates:
         if not os.path.isfile(cand):
             continue
         try:

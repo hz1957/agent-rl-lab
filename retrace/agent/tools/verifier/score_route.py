@@ -21,7 +21,7 @@ import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from tools.base import Tool
 from tools._route_fp import route_fingerprint
@@ -189,6 +189,7 @@ class RouteVerifierTool(Tool):
         enamine_pkl: Optional[str] = None,
         buyability_db: Optional[str] = None,
         legacy_csv_dir: Optional[str] = None,
+        legacy_csv_files: Optional[Sequence[str]] = None,
         condition_model_dir: Optional[str] = None,
         condition_http_url: Optional[str] = None,
         condition_timeout_s: float = 60.0,
@@ -213,7 +214,6 @@ class RouteVerifierTool(Tool):
         # Validate that weights sum to 1.0 within tolerance
         total = sum(self.weights.values())
         if abs(total - 1.0) > 1e-3:
-            logger = logging.getLogger(__name__)
             logger.warning("Verifier weights sum to %.6f (expected 1.0); renormalizing", total)
         
         # Renormalize so weights always sum to 1
@@ -278,6 +278,7 @@ class RouteVerifierTool(Tool):
             enamine_pkl=enamine_pkl,
             buyability_db=buyability_db,
             legacy_csv_dir=legacy_csv_dir,
+            legacy_csv_files=legacy_csv_files,
         )
 
         # Primary leaf pricer (ChemPrice) — only initialised if enabled.
