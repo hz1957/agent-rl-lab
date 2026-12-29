@@ -1,0 +1,7 @@
+{
+  "tier0b_reactions/T0B-0225/1": {
+    "allowed_auxiliaries": ["CCO", "[Pd]"],
+    "source": "US8853238B2, Reference Production Example 2-c",
+    "note": "Ethanol and the palladium component of Pd/C. The catalyst support is not a separate molecular input."
+  }
+}

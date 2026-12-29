@@ -38,6 +38,22 @@ def source_manifest(paths: list[Path]) -> list[dict[str, str]]:
     ]
 
 
+def recorded_source_paths(records: list[dict[str, str]]) -> list[Path]:
+    paths = []
+    for record in records:
+        path = (ROOT / record["path"]).resolve()
+        candidates = [path]
+        if not path.exists() and path.parent == RETROENV / "benchmarks":
+            candidates = [RETROENV / version / path.name for version in ("benchmarks v1.3", "benchmarks v1.2")]
+        for candidate in candidates:
+            if candidate.is_file() and hashlib.sha256(candidate.read_bytes()).hexdigest() == record["sha256"]:
+                paths.append(candidate)
+                break
+        else:
+            raise ValueError(f"Recorded benchmark source is missing or has changed: {record['path']}")
+    return paths
+
+
 def describe(questions: list[adapter.Question], notes: list[dict]) -> dict:
     tiers = {}
     for question in questions:
@@ -59,7 +75,7 @@ def read_episode(output: Path, question: adapter.Question, *, legacy: bool = Fal
     shared = episode_path(output, question)
     paths = [shared]
     if legacy:
-        paths.extend(shared.with_stem(f"{shared.stem}-{mode}") for mode in adapter.MODES)
+        paths.extend(shared.with_stem(f"{shared.stem}-{mode}") for mode in adapter.LEGACY_MODES)
     for path in paths:
         if path.is_file():
             return json.loads(path.read_text(encoding="utf-8"))
@@ -76,7 +92,10 @@ def format_token_usage(episode: dict) -> str:
     )
 
 
-def report(output: Path, identity: dict, questions: list[adapter.Question], notes: list[dict], top_k: list[int]) -> dict:
+def report(
+    output: Path, identity: dict, questions: list[adapter.Question], notes: list[dict], top_k: list[int],
+    *, report_dir: Path | None = None,
+) -> dict:
     legacy = "prediction_format" not in identity
     rows_by_mode: dict[str, dict[str, list[dict]]] = {mode: {} for mode in identity["modes"]}
     for question in questions:
@@ -99,14 +118,19 @@ def report(output: Path, identity: dict, questions: list[adapter.Question], note
         "max_candidates": identity.get("max_candidates"), "metrics": metrics, "data_notes": notes,
         "benchmark_dir": identity.get("benchmark_dir"), "corpus": identity.get("corpus"),
     }
-    write_json(output / "scores.json", scores)
-    write_json(output / "summary.json", summary)
+    if "reference" in metrics:
+        summary["benchmarks"] = identity["benchmarks"]
+        paths = [ROOT / entry["path"] for entry in identity["benchmarks"]]
+        summary["reference_auxiliaries"] = source_manifest(adapter.reference_auxiliary_files(paths))
+    destination = report_dir if report_dir is not None else output
+    write_json(destination / "scores.json", scores)
+    write_json(destination / "summary.json", summary)
     print(json.dumps(metrics, indent=2))
     return summary
 
 
 def score_modes(mode: str) -> list[str]:
-    return list(adapter.MODES) if mode == "both" else [mode]
+    return list(adapter.LEGACY_MODES) if mode == "both" else [mode]
 
 
 def reagent_manifest() -> list[dict[str, str]]:
@@ -234,9 +258,10 @@ def parse_args() -> argparse.Namespace:
             help="Ranks to report. The run requests up to the largest rank (default 1 3 5 10).",
         )
         command.add_argument(
-            "--mode", choices=(*adapter.MODES, "both"), default="all" if command is run else None,
-            help="Choose how to score the ranked predictions.",
+            "--mode", choices=(*adapter.MODES, "both"), default="reference" if command is run else None,
+            help="Scoring mode. New runs default to reference; both selects all and substrate.",
         )
+    score.add_argument("--report-dir", type=Path, help="Write reports here while reading episodes from --output.")
     run.add_argument("--limit", type=positive_int, help="Run the first N questions in input order.")
     run.add_argument("--provider", choices=CHAT_PROVIDERS, default="aliyun")
     run.add_argument("--model")
@@ -277,16 +302,21 @@ def main() -> int:
             if args.command == "run":
                 return run_benchmark(args, questions, notes, sources)
             identity = json.loads((args.output / "identity.json").read_text(encoding="utf-8"))
-            paths = [ROOT / item["path"] for item in identity["benchmarks"]]
-            if source_manifest(paths) != identity["benchmarks"]:
-                raise ValueError("The benchmark files changed since this run.")
-            if "reagent_sources" in identity and reagent_manifest() != identity["reagent_sources"]:
+            paths = recorded_source_paths(identity["benchmarks"])
+            identity["benchmarks"] = source_manifest(paths)
+            if (
+                "reagent_sources" in identity
+                and source_manifest(recorded_source_paths(identity["reagent_sources"])) != reagent_manifest()
+            ):
                 raise ValueError("The benchmark reagent source files changed since this run.")
             if args.mode is not None:
                 identity["modes"] = score_modes(args.mode)
             questions, notes = adapter.load_questions(paths, identity["steps"])
             by_key = {question.key: question for question in questions}
-            report(args.output, identity, [by_key[key] for key in identity["questions"]], notes, args.top_k)
+            report(
+                args.output, identity, [by_key[key] for key in identity["questions"]], notes, args.top_k,
+                report_dir=args.report_dir,
+            )
     except (KeyError, OSError, ValueError) as error:
         print(f"Benchmark error: {error}", file=sys.stderr)
         return 2

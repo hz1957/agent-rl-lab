@@ -17,8 +17,10 @@ from retroenv_openenv.client import ToolOutcome
 from . import benchmark_chem as chem
 from .benchmark_chem import Species
 
-Mode = Literal["all", "substrate"]
-MODES: tuple[Mode, ...] = ("all", "substrate")
+Mode = Literal["all", "substrate", "reference"]
+LEGACY_MODES: tuple[Mode, ...] = ("all", "substrate")
+MODES: tuple[Mode, ...] = (*LEGACY_MODES, "reference")
+REFERENCE_AUXILIARIES = "reference_auxiliaries.json"
 DEFAULT_TOP_K = (1, 3, 5, 10)
 BENCHMARK_TOOLS = (
     "inspect_molecule",
@@ -37,8 +39,17 @@ class GoldAnswer:
     substrates: Species
     leaf_reactants: Species = frozenset()
     leaf_substrates: Species = frozenset()
+    allowed_auxiliaries: Species = frozenset()
 
     def matches(self, candidate: Species, mode: Mode) -> bool:
+        if mode == "reference":
+            return (
+                chem.covers(self.substrates or self.all_reactants, candidate)
+                and chem.covers(candidate, self.all_reactants | self.allowed_auxiliaries)
+            ) or (
+                chem.covers(self.leaf_substrates or self.leaf_reactants, candidate)
+                and chem.covers(candidate, self.leaf_reactants)
+            )
         if mode == "substrate" and (self.substrates or self.leaf_substrates):
             return chem.covers(self.substrates, candidate) or chem.covers(self.leaf_substrates, candidate)
         return chem.set_equivalent(self.all_reactants, candidate) or chem.set_equivalent(self.leaf_reactants, candidate)
@@ -58,6 +69,26 @@ class Question:
         return f"{self.tier}/{self.entry_id}/{self.step_index}"
 
 
+def reference_auxiliary_files(paths: list[Path]) -> list[Path]:
+    sidecars = dict.fromkeys(path.resolve().with_name(REFERENCE_AUXILIARIES) for path in paths)
+    return [path for path in sidecars if path.is_file()]
+
+
+def _load_reference_auxiliaries(path: Path) -> dict[str, Species]:
+    records = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(records, dict):
+        raise ValueError(f"{path}: expected auxiliary groups keyed by question ID")
+    result = {}
+    for question, entry in records.items():
+        values = entry.get("allowed_auxiliaries") if isinstance(entry, dict) else None
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or chem.canonical(value) is None for value in values
+        ):
+            raise ValueError(f"{path}: {question} must declare allowed_auxiliaries as a list of valid SMILES")
+        result[question] = chem.components(values)
+    return result
+
+
 def _substrates(details: list[dict]) -> tuple[Species, str]:
     labels, inferred = [], []
     for detail in details:
@@ -74,6 +105,21 @@ def _substrates(details: list[dict]) -> tuple[Species, str]:
     values = chem.components(labels + inferred)
     source = "inferred" if inferred else "labelled" if values else "full_fallback"
     return values, source
+
+
+def _recorded_auxiliaries(row: dict, details: list[dict]) -> Species:
+    auxiliaries = [
+        detail for detail in details if isinstance(detail, dict)
+        and str(detail.get("role") or "").lower() in chem.REAGENT_ROLES
+    ]
+    conditions = row.get("conditions")
+    solvents = conditions.get("solvents") if isinstance(conditions, dict) else None
+    if isinstance(solvents, list):
+        auxiliaries.extend(solvent for solvent in solvents if isinstance(solvent, dict))
+    return chem.components([
+        value for entry in auxiliaries
+        if isinstance(value := entry.get("smiles"), str) and chem.canonical(value) is not None
+    ])
 
 
 def _alternative(option: dict) -> GoldAnswer:
@@ -100,7 +146,9 @@ def _alternative(option: dict) -> GoldAnswer:
 def load_questions(paths: list[Path], steps: str = "all") -> tuple[list[Question], list[dict[str, str]]]:
     questions: dict[str, Question] = {}
     notes: list[dict[str, str]] = []
+    auxiliary_groups = {path.parent: _load_reference_auxiliaries(path) for path in reference_auxiliary_files(paths)}
     for path in paths:
+        allowed_auxiliaries = auxiliary_groups.get(path.resolve().parent, {})
         document = json.loads(path.read_text(encoding="utf-8-sig"))
         rows = document.get("reactions") if isinstance(document, dict) else document
         alternatives = document.get("alternatives") if isinstance(document, dict) else {}
@@ -135,7 +183,8 @@ def load_questions(paths: list[Path], steps: str = "all") -> tuple[list[Question
                 raise ValueError(f"{label}: missing target or ground-truth reactants")
             details = row.get("reactant_details") or []
             substrates, substrate_source = _substrates(details)
-            answers = [GoldAnswer("primary", lhs, substrates)]
+            auxiliaries = _recorded_auxiliaries(row, details) | allowed_auxiliaries.get(label, frozenset())
+            answers = [GoldAnswer("primary", lhs, substrates, allowed_auxiliaries=auxiliaries)]
             options = alternatives.get(entry_id)
             if isinstance(options, list):
                 for option in options:

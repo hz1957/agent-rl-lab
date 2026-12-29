@@ -94,9 +94,10 @@ From the `09-retroenv` directory, inspect the four files in `retroenv/benchmarks
 
 ```sh
 .venv/bin/python -m eval.run_benchmarks inspect
-.venv/bin/python -m eval.run_benchmarks run --mode both --provider aliyun --direct \
-  --benchmark ../../benchmarks/tier2_gold.json --limit 2 --output runs/retronova-smoke
-.venv/bin/python -m eval.run_benchmarks score --output runs/retronova-smoke --mode both --top-k 1 3 5 10
+.venv/bin/python -m eval.run_benchmarks run --provider aliyun --direct \
+  --benchmark '../../benchmarks v1.3/tier2_gold.json' --limit 2 --output runs/retronova-smoke
+.venv/bin/python -m eval.run_benchmarks score --output runs/retronova-smoke \
+  --mode reference --top-k 3 --report-dir runs/retronova-smoke/reference
 ```
 
 The default selection evaluates each recorded reaction step independently. Use `--steps final` to
@@ -105,14 +106,26 @@ several files. Aliyun reads its model, endpoint, and key from the environment or
 `--direct` adds the model hostname to the evaluation process's proxy exclusions.
 
 The agent ranks up to ten one-step precursor sets per question by default. The prompt contains
-the target and task instructions. Gold answers feed the scorer. `--mode both` applies the two
-RetroNova scoring modes to the same ranked prediction.
+the target and task instructions. Gold answers feed the scorer. The default `reference` mode
+reports reference-confirmed hits. `--mode both` applies the original `all` and `substrate` modes
+to the same predictions.
 
+- `reference` requires every gold substrate. Any other predicted component must appear in that
+  same answer's reactants, structured auxiliary records, or question-specific allowlist. Listed
+  auxiliaries can be omitted. When no substrates can be identified, all recorded reactants are
+  required.
 - `all` requires the exact reactant set, including reagents listed in the gold answer.
 - `substrate` requires every gold substrate and accepts extra predicted components.
   For Tier 0b's ambiguous role labels, the scorer uses the reference reagent list and
   explicit auxiliary roles from Tier 1 and Tier 2. When a gold answer has no substrates,
   the scorer falls back to exact matching of the full reactant set.
+
+The optional `reference_auxiliaries.json` beside the benchmark files adds locally curated
+auxiliaries to the primary answer. It uses question IDs such as `tier0b_reactions/T0B-0225/1`
+as keys, with an `allowed_auxiliaries` list of SMILES and an optional source note for each
+entry. Questions without an entry use their recorded reactants and structured auxiliaries.
+Alternative answers use their own reagent lists. Scoring reads the packaged files and does not
+query external services.
 
 An alternative applies to the entry and product it describes. Both its final-step inputs and
 its leaf precursors can match. The scorer splits dotted SMILES and converts bonded alkali-metal

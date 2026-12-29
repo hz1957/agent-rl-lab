@@ -64,6 +64,30 @@ def test_all_matches_exactly_and_substrate_allows_extras(tmp_path):
     assert adapter.score_question(question, "substrate", without_substrate)["match_rank"] is None
 
 
+def test_reference_requires_substrates_and_only_allows_auxiliaries_for_the_matching_answer(tmp_path):
+    path = fixture_file(tmp_path)
+    data = json.loads(path.read_text())
+    row = data["reactions"][0]
+    row["conditions"] = {"solvents": [{"name": "isopropanol", "smiles": "CC(C)O"}]}
+    row["reactant_details"].append({"smiles": "CCN", "role": "base"})
+    path.write_text(json.dumps(data), encoding="utf-8")
+    sidecar = path.with_name("reference_auxiliaries.json")
+    sidecar.write_text(json.dumps({"tier2/example/1": {"allowed_auxiliaries": ["CO", "[Pd]"]}}), encoding="utf-8")
+    (question,), _ = adapter.load_questions([path])
+
+    wrong_solvent = tree(["C=C", "C", "[Pd]"])
+    allowed = tree(["C=C", "OC", "[Pd]", "CC(C)O", "CCN"])
+    score = adapter.score_question(question, "reference", episode(wrong_solvent, allowed))
+    assert score["match_rank"] == 2
+    assert score["matched_answer"] == "primary"
+    assert adapter.score_question(question, "reference", episode(tree(["C=C"])))["match_rank"] == 1
+    assert adapter.score_question(question, "reference", episode(tree(["[Pd]", "O"])))["match_rank"] is None
+
+    alternative_with_primary_auxiliary = tree(["CC=O", "[Pd]"])
+    assert adapter.score_question(question, "reference", episode(alternative_with_primary_auxiliary))["match_rank"] is None
+    assert adapter.score_question(question, "reference", episode(tree(["CC=O", "O"])))["matched_answer"] == "alt"
+
+
 def test_alternative_accepts_final_inputs_and_multistep_leaves(tmp_path):
     path = fixture_file(tmp_path)
     data = json.loads(path.read_text())
@@ -103,6 +127,8 @@ def test_ambiguous_roles_use_reagent_library_and_fall_back_to_full_match(tmp_pat
     assert fallback.substrate_source == "full_fallback"
     assert adapter.score_question(fallback, "substrate", episode(tree(["O"], product="OF")))["match_rank"] is None
     assert adapter.score_question(fallback, "substrate", episode(tree(["F", "O"], product="OF")))["match_rank"] == 1
+    assert adapter.score_question(fallback, "reference", episode(tree(["O"], product="OF")))["match_rank"] is None
+    assert adapter.score_question(fallback, "reference", episode(tree(["F", "O"], product="OF")))["match_rank"] == 1
     assert adapter.load_questions([legacy], "final")[0] == [fallback]
 
 
@@ -244,6 +270,18 @@ def test_cli_shares_one_prediction_and_rescores_without_model_calls(tmp_path, mo
     metrics = json.loads((output / "summary.json").read_text())["metrics"]
     assert list(metrics) == ["substrate"]
     assert metrics["substrate"]["overall"]["hit@top3"] == 1
+
+    report_dir = output / "reference"
+    monkeypatch.setattr(sys, "argv", [
+        "run_benchmarks.py", "score", "--output", str(output), "--mode", "reference", "--top-k", "3",
+        "--report-dir", str(report_dir),
+    ])
+    assert run_benchmarks.main() == 0
+    assert len(requests) == 1
+    reference = json.loads((report_dir / "summary.json").read_text())
+    assert reference["metrics"]["reference"]["overall"]["hit@top3"] == 1
+    assert reference["reference_auxiliaries"] == []
+    assert json.loads((output / "summary.json").read_text())["metrics"] == metrics
 
 
 def test_benchmark_client_exposes_the_release_tools_and_corpus():
