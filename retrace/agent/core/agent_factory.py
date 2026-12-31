@@ -531,7 +531,10 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
     messages_dir = prompts_cfg.get("messages_dir", "prompts/messages")
     if not os.path.isabs(messages_dir):
         messages_dir = os.path.join(base_dir, messages_dir)
-    prompts_loader = PromptLoader(base_dir=messages_dir)
+    message_overrides: dict[str, str] = {}
+    for name, rel in (prompts_cfg.get("message_overrides", {}) or {}).items():
+        message_overrides[name] = rel if os.path.isabs(rel) else os.path.join(base_dir, rel)
+    prompts_loader = PromptLoader(base_dir=messages_dir, overrides=message_overrides)
     logger.info("Initialised PromptLoader at %s", messages_dir)
     prompt_artifacts["messages_dir"] = messages_dir
 
@@ -609,5 +612,6 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
         ),
         tool_timeout_s=ag_cfg.get("tool_timeout_s"),
         wallclock_s=ag_cfg.get("wallclock_s", 5400.0),
+        final_answer_marker=ag_cfg.get("final_answer_marker"),
     )
     return agent

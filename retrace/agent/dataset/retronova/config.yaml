@@ -1,0 +1,17 @@
+# Overrides for the RetroNova single-step benchmark driver.
+# Merged on top of deployment.local.yaml by dataset/retronova/run_benchmark.py.
+# Never put API keys here; keys come from environment / retroenv/.env.
+prompts:
+  core: prompts/retronova.md
+  message_overrides:
+    user_kickoff: prompts/retronova_user_kickoff.md
+
+agent:
+  max_iterations: 16
+  final_answer_marker: "FINAL ANSWER:"
+
+llm:
+  max_tokens: 4096
+
+postprocess:
+  enabled: false

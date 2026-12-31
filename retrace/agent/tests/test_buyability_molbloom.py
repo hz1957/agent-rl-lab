@@ -83,3 +83,35 @@ def test_existing_catalog_load_is_serialized_across_threads(tmp_path, monkeypatc
     assert state["calls"] == 6
     assert len(results) == 6
     assert all(r["source"] == "molbloom" for r in results)
+
+
+def test_legacy_stock_lookup_reuses_cached_sqlite(tmp_path, monkeypatch):
+    """Legacy CSV lookup must use the on-disk sqlite index, never re-parse."""
+    import time
+
+    import tools.check_buyability as cb
+    from tools.verifier import buyability as bv
+
+    monkeypatch.setattr(cb, "_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(bv, "_legacy_cache", {})
+
+    stock = tmp_path / "stock.csv"
+    stock.write_text("smiles\nCCO\nCCC\n")
+
+    chain = BuyabilityChain(legacy_csv_files=[str(stock)], use_molbloom=False)
+    assert chain.lookup("CCO")["source"] == "legacy_csv"
+
+    # Drop in-memory cache and forbid CSV parsing; lookup must still hit
+    # via the cached sqlite index and stay fast.
+    monkeypatch.setattr(bv, "_legacy_cache", {})
+
+    def _forbidden_reparse(cls, path):
+        raise AssertionError("lookup() must reuse cached sqlite, not re-parse CSV")
+
+    monkeypatch.setattr(cb.CheckBuyabilityTool, "_load_stock", classmethod(_forbidden_reparse))
+
+    fresh = BuyabilityChain(legacy_csv_files=[str(stock)], use_molbloom=False)
+    t0 = time.monotonic()
+    assert fresh.lookup("CCC")["source"] == "legacy_csv"
+    assert fresh.lookup("CCN")["source"] == "none"
+    assert time.monotonic() - t0 < 2.0

@@ -12,6 +12,7 @@ Returns the first hit with a tagged ``source``; if all fail, ``source = "none"``
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
 import os
 import pickle
@@ -105,8 +106,14 @@ def _ensure_buyability_indexes(db_path: str, conn: sqlite3.Connection) -> None:
         _buyability_indexed_paths.add(db_path)
 
 
-# ── Legacy CSV stocks (cached per resolved path set) ─────────────────────
-_legacy_cache: Dict[Tuple[str, ...], Set[str]] = {}
+# ── Legacy CSV stocks (sqlite-backed canonical index, cached on disk) ─────
+# The legacy CSV path used to stream and RDKit-canonicalize every row inside
+# lookup() under a global lock. Zinc's 10.3M-row stock took ~43 minutes, which
+# held the lock and stalled all explore_branches workers past the tool timeout.
+# Now we reuse the canonical sqlite stock index shared with check_buyability
+# (``.cache/stock_canonical/<name>_<path-key>.sqlite``); an existing sqlite is
+# opened read-only in milliseconds, and a missing one is built once on disk.
+_legacy_cache: Dict[Tuple[str, ...], List[Any]] = {}
 _legacy_lock = threading.Lock()
 
 
@@ -126,47 +133,90 @@ def _legacy_csv_paths(source: str | Iterable[str]) -> List[Path]:
     return paths
 
 
-def _load_legacy_csvs(source: str | Iterable[str]) -> Set[str]:
-    """Aggregate canonical SMILES from legacy building-block CSVs.
+def _stock_cache_key(path: str) -> str:
+    """Same cache key scheme as CheckBuyabilityTool._load_stock_cached."""
+    try:
+        st = os.stat(path)
+        raw = f"{path}|{st.st_size}|{int(st.st_mtime)}"
+    except OSError:
+        raw = path
+    return hashlib.md5(raw.encode()).hexdigest()[:16]
+
+
+def _resolve_stock_sqlite(csv_path: str) -> str:
+    """Return path to (and build if absent) canonical sqlite index for CSV."""
+    from tools.check_buyability import (
+        _CACHE_DIR,
+        CheckBuyabilityTool,
+        _build_sqlite_from_iter,
+    )
+
+    os.makedirs(_CACHE_DIR, exist_ok=True)
+    # The sqlite cache key embeds the exact path string used by whoever built
+    # it (check_buyability gets the configured stock path, which may contain
+    # symlinks or ".."). Try the raw path, abspath and realpath variants.
+    variants = []
+    for v in (csv_path, os.path.abspath(csv_path), os.path.realpath(csv_path)):
+        if v not in variants:
+            variants.append(v)
+    suffixes = [f"_{_stock_cache_key(v)}.sqlite" for v in variants]
+    try:
+        names = sorted(os.listdir(_CACHE_DIR))
+    except OSError:
+        names = []
+    for suffix in suffixes:
+        for name in names:
+            if name.endswith(suffix):
+                return os.path.join(_CACHE_DIR, name)
+    key = _stock_cache_key(csv_path)
+    sqlite_path = os.path.join(
+        _CACHE_DIR, f"{Path(csv_path).stem}_{key}.sqlite"
+    )
+    logger.info("Building canonical stock sqlite for %s -> %s", csv_path, sqlite_path)
+    mols = CheckBuyabilityTool._load_stock(csv_path)
+    n = _build_sqlite_from_iter(sqlite_path, mols)
+    logger.info("Wrote canonical stock sqlite: %s (%d mols)", sqlite_path, n)
+    return sqlite_path
+
+
+def _load_legacy_csvs(source: str | Iterable[str]) -> List[Any]:
+    """Return sqlite-backed canonical stock indexes for legacy CSVs.
 
     ``source`` may be a directory (all ``*.csv`` inside) or an iterable of
-    CSV files/directories. Each CSV is expected to have a column whose header
-    is one of {smiles, canonical_smiles, smi}; if not, the first column is
-    used. Missing paths are ignored.
+    CSV files/directories. Missing paths are ignored. Returned objects support
+    ``canon in index`` and are shared across BuyabilityChain instances.
     """
     if isinstance(source, (str, os.PathLike)):
-        key_parts = [str(Path(source).expanduser().resolve())]
+        key_parts = [str(Path(source).expanduser())]
     else:
-        key_parts = [str(Path(p).expanduser().resolve()) for p in source]
+        key_parts = [str(Path(p).expanduser()) for p in source]
     key = tuple(sorted(set(key_parts)))
     if not key:
-        return set()
+        return []
     with _legacy_lock:
         cached = _legacy_cache.get(key)
         if cached is not None:
             return cached
-        out: Set[str] = set()
+        from tools.check_buyability import _StockIndex
+
+        indexes: List[Any] = []
         for csv_path in _legacy_csv_paths(key):
             try:
-                with open(csv_path, newline="", encoding="utf-8", errors="ignore") as fh:
-                    reader = csv.reader(fh)
-                    header = next(reader, None) or []
-                    smi_col = 0
-                    for i, h in enumerate(header):
-                        if h.strip().lower() in {"smiles", "canonical_smiles", "smi"}:
-                            smi_col = i
-                            break
-                    for row in reader:
-                        if smi_col < len(row) and row[smi_col]:
-                            cs = _canonicalize(row[smi_col].strip())
-                            if cs:
-                                out.add(cs)
+                sqlite_path = _resolve_stock_sqlite(str(csv_path))
+                con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
+                try:
+                    n = con.execute("SELECT COUNT(*) FROM smi").fetchone()[0]
+                finally:
+                    con.close()
+                indexes.append(_StockIndex(sqlite_path, count=int(n)))
+                logger.info(
+                    "Loaded legacy stock index %s (%d mols)", csv_path, int(n)
+                )
             except Exception as exc:
-                logger.debug("Skipping CSV %s: %s", csv_path, exc)
+                logger.warning("Skipping CSV %s: %s", csv_path, exc)
                 continue
-        logger.info("Loaded legacy stocks: %d unique canonical SMILES", len(out))
-        _legacy_cache[key] = out
-        return out
+        _legacy_cache[key] = indexes
+        return indexes
 
 
 # ── Public interface ─────────────────────────────────────────────────────
@@ -274,8 +324,8 @@ class BuyabilityChain:
                 sources.append(self.legacy_csv_dir)
             if self.legacy_csv_files:
                 sources.extend(self.legacy_csv_files)
-            stocks = _load_legacy_csvs(sources)
-            if canon in stocks:
+            stock_indexes = _load_legacy_csvs(sources)
+            if any(canon in idx for idx in stock_indexes):
                 return {"smiles": canon, "source": "legacy_csv", "catalog_id": None}
 
         return {"smiles": canon, "source": "none", "catalog_id": None}

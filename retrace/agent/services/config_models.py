@@ -79,6 +79,7 @@ class AgentBlockConfig(BaseModel):
     )
     tool_timeout_s: float = 300
     wallclock_s: float | None = 14400
+    final_answer_marker: str | None = None
 
 
 # ─── scratchpad / prompts / result_store / templates ────────────────
@@ -94,6 +95,7 @@ class PromptsConfig(BaseModel):
     core: str = "prompts/core.md"
     sections_dir: str = "prompts/sections"
     messages_dir: str = "prompts/messages"
+    message_overrides: dict[str, str] = Field(default_factory=dict)
 
 
 class PostprocessConfig(BaseModel):

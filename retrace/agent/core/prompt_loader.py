@@ -19,13 +19,18 @@ class PromptLoader:
     loader. New inline f-strings aimed at the LLM are a regression.
     """
 
-    def __init__(self, base_dir: str):
+    def __init__(self, base_dir: str, overrides: dict[str, str] | None = None):
         self.base_dir = base_dir
         self._cache: dict[str, str] = {}
+        # Optional per-template overrides: {template_name: file_path}.
+        # Overridden templates are read from their own path instead of
+        # base_dir/<name>.md, letting a benchmark swap a single message
+        # (e.g. user_kickoff) without copying the whole messages dir.
+        self._overrides: dict[str, str] = dict(overrides or {})
 
     def render(self, name: str, **kwargs) -> str:
         if name not in self._cache:
-            path = os.path.join(self.base_dir, name + ".md")
+            path = self._overrides.get(name) or os.path.join(self.base_dir, name + ".md")
             try:
                 with open(path) as f:
                     self._cache[name] = f.read()

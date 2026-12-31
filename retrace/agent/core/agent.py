@@ -95,7 +95,13 @@ class RetrosynthesisAgent:
                  # Default = 90 minutes — long enough for the worst hard
                  # target with full ensemble, short enough that a single
                  # stuck run can't hold up an eval sweep overnight.
-                 wallclock_s: float | None = 5400.0):
+                 wallclock_s: float | None = 5400.0,
+                 # Optional explicit-answer stop marker. When set, the first
+                 # assistant turn whose content contains this marker ends the
+                 # loop (used by single-step benchmark drivers that ask the
+                 # model to emit a final answer instead of saving a route).
+                 # None keeps the original retrosynthesis behaviour.
+                 final_answer_marker: str | None = None):
         self.llm = llm_client
         self.tools = tool_registry
         self.max_depth = max_depth
@@ -121,6 +127,7 @@ class RetrosynthesisAgent:
                 "Set prompts.core in the built-in config or config override."
             )
         self.system_prompt = system_prompt
+        self.final_answer_marker = final_answer_marker or None
         self.iteration_billable_tools = list(
             iteration_billable_tools or DEFAULT_ITERATION_BILLABLE_TOOLS
         )
@@ -1648,6 +1655,25 @@ class RetrosynthesisAgent:
             if _reasoning:
                 self.trace("reasoning", content=_reasoning)
 
+            # Explicit final-answer marker (benchmark single-step mode):
+            # honour immediately, before the retrosynthesis soft gate.
+            if (
+                self.final_answer_marker
+                and content
+                and self.final_answer_marker in content
+            ):
+                messages.append({"role": "assistant", "content": content})
+                try:
+                    self.trace(
+                        "final_answer_emitted",
+                        iteration=global_iteration,
+                        content_chars=len(content),
+                    )
+                except Exception:
+                    pass
+                exit_reason = "final_answer"
+                break
+
             # Check for complete route in content
             if content and "COMPLETE ROUTE FOUND" in content:
                 distinct = self._distinct_routes_count()
@@ -2342,7 +2368,11 @@ class RetrosynthesisAgent:
         bail_reason = (
             "wallclock_exceeded"
             if wallclock_bailed
-            else (None if exit_reason == "llm_complete" else "max_iterations")
+            else (
+                None
+                if exit_reason in ("llm_complete", "final_answer")
+                else "max_iterations"
+            )
         )
         best_dict = None
         score_best_dict = None
