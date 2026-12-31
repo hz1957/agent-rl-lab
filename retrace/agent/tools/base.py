@@ -19,11 +19,17 @@ logger = logging.getLogger(__name__)
 
 
 class Tool(ABC):
-    """Base class for all tools."""
+    """Base class for all tools.
+
+    ``scope`` declares ownership in the agent/environment split:
+    - "env": tools backed by the environment (chemistry, stocks, verifier)
+    - "agent": agent-local memory tools (todo, scratchpad, result/doc loaders)
+    """
     name: str = ""
     description: str = ""
     parameters: dict = {}  # JSON Schema for parameters
     tier: int = 1           # 1=perception, 2=action, 3=knowledge
+    scope: str = "env"
 
     @abstractmethod
     def execute(self, **kwargs) -> str:
@@ -69,12 +75,28 @@ def _add_detail_level_param(params: dict) -> dict:
 
 
 class ToolRegistry:
-    """Registry for tools, provides lookup and OpenAI schema generation."""
+    """Registry for tools, provides lookup and OpenAI schema generation.
 
-    def __init__(self):
+    ``scope`` constrains which tools may be registered directly into this
+    registry ("env", "agent", or None for an unconstrained/composite view).
+    ``fallback`` lists other registries searched after local tools, so a
+    composite registry keeps local ``register()`` overrides authoritative
+    while exposing tools owned elsewhere.
+    """
+
+    def __init__(self, scope: str | None = None, fallback: list["ToolRegistry"] | None = None):
+        self.scope = scope
+        self._fallback: list[ToolRegistry] = list(fallback or [])
         self._tools: dict[str, Tool] = {}
 
     def register(self, tool: Tool):
+        if self.scope is not None:
+            tool_scope = getattr(tool, "scope", "env")
+            if tool_scope != self.scope:
+                raise ValueError(
+                    f"tool {tool.name!r} has scope {tool_scope!r}; "
+                    f"cannot register in {self.scope!r} registry"
+                )
         self._tools[tool.name] = tool
         logger.info("Registered tool [tier %d]: %s", tool.tier, tool.name)
 
@@ -88,11 +110,25 @@ class ToolRegistry:
             logger.warning("Optional tool registration failed: %s", e)
             return False
 
+    def _resolved_tools(self) -> dict[str, Tool]:
+        merged: dict[str, Tool] = {}
+        for registry in self._fallback:
+            merged.update(registry._resolved_tools())
+        merged.update(self._tools)
+        return merged
+
     def get(self, name: str) -> Tool | None:
-        return self._tools.get(name)
+        tool = self._tools.get(name)
+        if tool is not None:
+            return tool
+        for registry in self._fallback:
+            tool = registry.get(name)
+            if tool is not None:
+                return tool
+        return None
 
     def execute(self, name: str, arguments: dict) -> str:
-        tool = self._tools.get(name)
+        tool = self.get(name)
         if tool is None:
             return json.dumps({"error": f"Unknown tool: {name}"})
         try:
@@ -105,21 +141,21 @@ class ToolRegistry:
         """Get tools as OpenAI function-calling schema.
         By default, excludes internal tools (name starts with '_') from the LLM-facing list.
         """
-        tools = self._tools.values()
+        tools = self._resolved_tools().values()
         if exclude_internal:
             tools = [t for t in tools if not t.name.startswith("_")]
         return [t.to_openai_tool() for t in tools]
 
     def get_anthropic_tools(self, exclude_internal: bool = True) -> list[dict]:
         """Get tools as Anthropic Messages-API tool schema."""
-        tools = self._tools.values()
+        tools = self._resolved_tools().values()
         if exclude_internal:
             tools = [t for t in tools if not t.name.startswith("_")]
         return [t.to_anthropic_tool() for t in tools]
 
     def get_tools_by_tier(self, tier: int) -> list[Tool]:
-        return [t for t in self._tools.values() if t.tier == tier]
+        return [t for t in self._resolved_tools().values() if t.tier == tier]
 
     @property
     def tool_names(self) -> list[str]:
-        return list(self._tools.keys())
+        return list(self._resolved_tools().keys())

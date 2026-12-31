@@ -608,6 +608,21 @@ def compare_routes(predicted_steps: list[dict], gt_steps: list[dict]) -> dict:
     }
 
 
+def _score_route_via_env(env, smiles: str, route_steps: list[dict]) -> dict:
+    """Score one route through the RetroEnv protocol."""
+    from env.protocol import RouteSubmission
+
+    score = env.submit(RouteSubmission(smiles=smiles, routes=[route_steps]))
+    payload = {"total_score": getattr(score, "total_score", None)}
+    components = getattr(score, "components", None)
+    if isinstance(components, dict):
+        payload.update(components)
+    metadata = getattr(score, "metadata", None)
+    if isinstance(metadata, dict) and metadata:
+        payload["_metadata"] = metadata
+    return payload
+
+
 def run_evaluation(
     dataset_path: str,
     config: dict | None = None,
@@ -730,9 +745,9 @@ def run_evaluation(
 
             comparison = compare_routes(pred_steps, gt_steps)
 
-            # Score predicted route with the production verifier (total_score).
+            # Score predicted route with the environment verifier (total_score).
             scored = None
-            if success and pred_steps and scorer is not None:
+            if success and pred_steps:
                 try:
                     steps_for_scorer = [
                         {
@@ -743,11 +758,17 @@ def run_evaluation(
                         }
                         for step in pred_steps
                     ]
-                    raw = scorer.execute(
-                        smiles=target,
-                        route_steps=json.dumps(steps_for_scorer),
-                    )
-                    scored = json.loads(raw)
+                    env = getattr(agent, "env", None)
+                    if env is not None:
+                        scored = _score_route_via_env(
+                            env, target, steps_for_scorer
+                        )
+                    elif scorer is not None:
+                        raw = scorer.execute(
+                            smiles=target,
+                            route_steps=json.dumps(steps_for_scorer),
+                        )
+                        scored = json.loads(raw)
                 except Exception as e:
                     logger.warning("score_route failed on route %d: %s", idx, e)
                     scored = {"error": str(e)}

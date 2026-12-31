@@ -14,6 +14,7 @@ from tools.base import Tool
 
 
 class LoadResultTool(Tool):
+    scope = "agent"
     name = "load_result"
     description = (
         "Fetch the full payload of a previously-summarised tool result from "

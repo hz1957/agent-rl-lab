@@ -29,6 +29,7 @@ from services.autocompact import CompactionConfig, maybe_compact, compact_to_che
 from services.result_store import ResultStore
 from services.transcript import TranscriptRecorder
 from services.reaction_ordering_review import parse_reviewer_decision
+from env.payloads import parse_tool_result
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +102,17 @@ class RetrosynthesisAgent:
                  # loop (used by single-step benchmark drivers that ask the
                  # model to emit a final answer instead of saving a route).
                  # None keeps the original retrosynthesis behaviour.
-                 final_answer_marker: str | None = None):
+                 final_answer_marker: str | None = None,
+                 env=None):
         self.llm = llm_client
         self.tools = tool_registry
+        # Optional RetroEnv protocol handle. When present the agent can
+        # submit routes / read structured results through the protocol rather
+        # than reaching into the tool registry directly.
+        self.env = env
+        self._submitted = False
+        self._last_score = None
+        self._termination_recommended = False
         self.max_depth = max_depth
         # Stash the user-provided trace; `run()` wraps it in a
         # TranscriptRecorder so every event also lands on disk for replay.
@@ -227,6 +236,41 @@ class RetrosynthesisAgent:
         # the window will have rotated past it.
         self._last_recall_payload: dict | None = None
 
+
+    def submit(
+        self,
+        routes: list[list[dict[str, Any]]],
+        smiles: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ):
+        """Submit candidate routes through the RetroEnv protocol."""
+        from env.protocol import RouteSubmission
+
+        if self.env is None:
+            raise RuntimeError(
+                "RetrosynthesisAgent.submit requires an attached env"
+            )
+        target = smiles or self._target_smiles
+        if not target:
+            raise ValueError("submit requires a target SMILES")
+        submission = RouteSubmission(
+            smiles=target,
+            routes=list(routes or []),
+            metadata=dict(metadata or {}),
+        )
+        score = self.env.submit(submission)
+        self._submitted = True
+        self._last_score = score
+        try:
+            self.trace(
+                "submitted",
+                smiles=target,
+                route_count=len(submission.routes),
+                total_score=getattr(score, "total_score", None),
+            )
+        except Exception:
+            pass
+        return score
 
     def _active_recorder(self) -> TranscriptRecorder | None:
         return self.trace if isinstance(self.trace, TranscriptRecorder) else None
@@ -1216,7 +1260,10 @@ class RetrosynthesisAgent:
         # Reset per-run telemetry counters.
         self._todo_read_calls = 0
         self._todo_write_calls = 0
-        # Reset buyability tracking for new run
+        # Reset protocol per-run state and buyability tracking for new run.
+        self._submitted = False
+        self._last_score = None
+        self._termination_recommended = False
         self._buyability_checked.clear()
         self._all_leaves_buyable_flag = True
         self._target_tools_called_set = set()
@@ -1959,6 +2006,20 @@ class RetrosynthesisAgent:
                     # (buyability tracking, save_best_route detection) BEFORE
                     # we replace tr["content"] with the stub.
                     raw_content = tr.get("content")
+                    # Protocol fields are consumed here and stripped before the
+                    # message is appended so the LLM-facing message schema
+                    # stays identical to the legacy path.
+                    protocol_meta = tr.pop("metadata", None)
+                    tr.pop("status", None)
+                    termination_flag = bool(tr.pop("termination_recommended", False))
+                    if not isinstance(protocol_meta, dict):
+                        protocol_meta = parse_tool_result(
+                            raw_content or "", tool_name=tool_name
+                        )["metadata"]
+                    if termination_flag or protocol_meta.get(
+                        "termination_recommended"
+                    ):
+                        self._termination_recommended = True
                     if self.result_store is not None and tool_name:
                         try:
                             tr["content"] = self.result_store.persist(
@@ -2021,17 +2082,15 @@ class RetrosynthesisAgent:
                     # The hard gate above keys off both "was it checked" and
                     # "did it return true", so we MUST capture the result, not
                     # just the fact that the call happened.
-                    if tool_name == "check_buyability":
+                    # Track buyability results reported by the environment
+                    # via protocol metadata. Keyed on payload shape, not on
+                    # the tool name.
+                    has_buyability = (
+                        isinstance(protocol_meta.get("buyability_rows"), list)
+                        or protocol_meta.get("buyable") is not None
+                    )
+                    if has_buyability:
                         try:
-                            # check_buyability supports two shapes:
-                            #   (1) single: args={"smiles": "..."},
-                            #       result={"buyable": bool, ...}
-                            #   (2) batch:  args={"smiles_list": [...]},
-                            #       result={"n": N, "results": [{...}, ...]}
-                            # The earlier tracker only handled (1) — when the
-                            # LLM took the (encouraged) batch path, nothing was
-                            # recorded and the completion gate kept reporting
-                            # `missing=N` even after every leaf had been checked.
                             def _coerce_buyable(v):
                                 if isinstance(v, bool):
                                     return v
@@ -2039,42 +2098,31 @@ class RetrosynthesisAgent:
                                     return v.strip().lower() == "true"
                                 return None
 
-                            payload = None
-                            try:
-                                payload = json.loads(raw_content or "{}")
-                            except Exception:
-                                payload = None
-
-                            # Build {input_smiles_or_canonical → buyable bool}
-                            # from the result payload first; we'll then assign
-                            # to the canonical forms of whatever args were sent.
                             result_by_smiles: dict[str, bool] = {}
-                            top_buyable: bool | None = None
-                            if isinstance(payload, dict):
-                                top_buyable = _coerce_buyable(payload.get("buyable"))
-                                rows = payload.get("results")
-                                if isinstance(rows, list):
-                                    for row in rows:
-                                        if not isinstance(row, dict):
-                                            continue
-                                        bv = _coerce_buyable(row.get("buyable"))
-                                        if bv is None:
-                                            continue
-                                        for key in (
-                                            "canonical_smiles",
-                                            "smiles",
-                                            "input_smiles",
-                                        ):
-                                            s = row.get(key)
-                                            if isinstance(s, str) and s:
-                                                c = self._canonicalize_smiles(s)
-                                                if c:
-                                                    result_by_smiles[c] = bv
+                            rows = protocol_meta.get("buyability_rows")
+                            if isinstance(rows, list):
+                                for row in rows:
+                                    if not isinstance(row, dict):
+                                        continue
+                                    bv = _coerce_buyable(row.get("buyable"))
+                                    if bv is None:
+                                        continue
+                                    for key in (
+                                        "canonical_smiles",
+                                        "smiles",
+                                        "input_smiles",
+                                    ):
+                                        raw_s = row.get(key)
+                                        if isinstance(raw_s, str) and raw_s:
+                                            c = self._canonicalize_smiles(raw_s)
+                                            if c:
+                                                result_by_smiles[c] = bv
+                            top_buyable = _coerce_buyable(protocol_meta.get("buyable"))
 
                             for tc in tool_calls:
                                 fn = tc.get("function", tc) if isinstance(tc, dict) else tc.function
-                                name = fn["name"] if isinstance(fn, dict) else fn.name
-                                if name != "check_buyability" or tc.get("id") != tr.get("tool_call_id"):
+                                tc_id = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+                                if tc_id != tr.get("tool_call_id"):
                                     continue
                                 args = fn["arguments"] if isinstance(fn, dict) else fn.arguments
                                 args_dict = json.loads(args) if isinstance(args, str) else args
@@ -2089,13 +2137,10 @@ class RetrosynthesisAgent:
                                         x for x in s_list if isinstance(x, str) and x
                                     )
 
-                                for s in arg_smiles_list:
-                                    canonical = self._canonicalize_smiles(s)
+                                for raw_s in arg_smiles_list:
+                                    canonical = self._canonicalize_smiles(raw_s)
                                     if not canonical:
                                         continue
-                                    # Prefer per-row result; else single-form
-                                    # top-level buyable; else False (safer than
-                                    # silently recording True on garbage).
                                     bv = result_by_smiles.get(canonical)
                                     if bv is None and len(arg_smiles_list) == 1:
                                         bv = top_buyable
@@ -2103,9 +2148,6 @@ class RetrosynthesisAgent:
                                         bool(bv) if bv is not None else False
                                     )
 
-                                # Also record any extra rows that appeared in
-                                # results but weren't in args (defensive — some
-                                # tool versions echo canonical forms only).
                                 for c, bv in result_by_smiles.items():
                                     self._buyability_checked.setdefault(c, bv)
                                 break
@@ -2125,6 +2167,21 @@ class RetrosynthesisAgent:
                             backtrack_triggered = True
                     except Exception:
                         pass
+
+                if self._termination_recommended:
+                    logger.info(
+                        "Environment recommended termination; ending loop "
+                        "after %d iteration(s).", iteration,
+                    )
+                    try:
+                        self.trace(
+                            "environment_termination_recommended",
+                            iteration=iteration,
+                        )
+                    except Exception:
+                        pass
+                    exit_reason = "termination_recommended"
+                    break
 
                 # Demote any tool results that fell out of the result_store's
                 # per-tool recency window (their full content is on disk;
@@ -2370,7 +2427,9 @@ class RetrosynthesisAgent:
             if wallclock_bailed
             else (
                 None
-                if exit_reason in ("llm_complete", "final_answer")
+                if exit_reason in (
+                    "llm_complete", "final_answer", "termination_recommended"
+                )
                 else "max_iterations"
             )
         )

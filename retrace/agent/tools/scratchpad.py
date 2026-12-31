@@ -534,6 +534,7 @@ class ScratchpadStore:
 # ---------------------------------------------------------------------------
 
 class SaveBestRouteTool(Tool):
+    scope = "agent"
     name = "save_best_route"
     description = (
         "Save a candidate retrosynthesis route to the scratchpad with its "
@@ -933,6 +934,7 @@ class SaveBestRouteTool(Tool):
 
 
 class ListBestRoutesTool(Tool):
+    scope = "agent"
     name = "list_best_routes"
     description = (
         "List candidate routes currently saved in the scratchpad, ordered "
@@ -959,6 +961,7 @@ class ListBestRoutesTool(Tool):
 
 
 class GetBestRouteTool(Tool):
+    scope = "agent"
     name = "get_best_route"
     description = (
         "Return the full saved route payload (all steps, starting materials, "
@@ -996,6 +999,7 @@ class GetBestRouteTool(Tool):
 
 
 class BacktrackAndSummarizeTool(Tool):
+    scope = "agent"
     name = "backtrack_and_summarize"
     description = (
         "Record a lesson-learned for a strategy that isn't working, then "
@@ -1071,6 +1075,9 @@ def register_scratchpad_tools(
     registry,
     max_routes: Optional[int] = None,
     result_store: Any | None = None,
+    *,
+    store: ScratchpadStore | None = None,
+    include_rank_routes: bool = True,
 ) -> ScratchpadStore:
     """Register the scratchpad tool family on ``registry``.
 
@@ -1079,16 +1086,23 @@ def register_scratchpad_tools(
     ``score_route`` payload pointed at by ``score_route_result_id``. Without
     it the verification is dormant — the LLM can still claim arbitrary
     scores. Wire it through from ``build_agent``.
+
+    ``store`` lets the caller share a scratchpad store created elsewhere
+    (e.g. by the environment runtime that owns ``rank_routes``).
+    ``include_rank_routes=False`` skips the env-scoped ``rank_routes`` tool
+    when registering on an agent-only memory registry.
     """
-    store = (
-        ScratchpadStore(max_routes=max_routes)
-        if max_routes is not None
-        else ScratchpadStore()
-    )
+    if store is None:
+        store = (
+            ScratchpadStore(max_routes=max_routes)
+            if max_routes is not None
+            else ScratchpadStore()
+        )
     registry.register(SaveBestRouteTool(store, result_store=result_store))
     registry.register(ListBestRoutesTool(store))
     registry.register(GetBestRouteTool(store))
     registry.register(BacktrackAndSummarizeTool(store))
-    from tools.builtins.rank_routes import RankRoutesTool
-    registry.register(RankRoutesTool(scratchpad_store=store))
+    if include_rank_routes:
+        from tools.builtins.rank_routes import RankRoutesTool
+        registry.register(RankRoutesTool(scratchpad_store=store))
     return store

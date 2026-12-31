@@ -179,6 +179,7 @@ class TodoWriteTool(Tool):
       - Whenever a leaf requires further decomposition (add new todos)
       - When switching focus (flip prior 'in_progress' back to 'pending')
     """
+    scope = "agent"
     name = "todo_write"
     description = (
         "Overwrite the agent's plan (todo list) with a new version. Each "
@@ -265,6 +266,7 @@ class TodoWriteTool(Tool):
 
 class TodoReadTool(Tool):
     """Return the current todo list."""
+    scope = "agent"
     name = "todo_read"
     description = (
         "Return the current todo list. Call at the start of a turn on long "

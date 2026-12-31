@@ -10,8 +10,10 @@ instead of `max_iterations:`) surfaces as a startup error instead of
 silently falling back to the hardcoded default and producing eval
 results nobody can explain.
 
-Strategy: validate the raw dict against ``services.config_models.AgentConfig``
-(extra="forbid" at the root and inside every well-modelled block).
+Strategy: validate the raw dict against
+``services.config_models.RetraceConfig`` (the flat composition of
+agent-owned and env-owned blocks, extra="forbid" at the root and inside
+every well-modelled block).
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import logging
 
 from pydantic import ValidationError
 
-from services.config_models import AgentConfig
+from services.config_models import RetraceConfig
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +121,7 @@ def validate_config(raw: dict, strict: bool = True) -> int:
     # the pydantic models for these blocks each have a default factory.
     raw_for_validation = normalise_null_blocks(raw)
     try:
-        AgentConfig.model_validate(raw_for_validation)
+        RetraceConfig.model_validate(raw_for_validation)
     except ValidationError as exc:
         typo_hint = _format_typo_hints(exc)
         fields = "\n".join(".".join(map(str, err["loc"])) + ": " + err["type"]

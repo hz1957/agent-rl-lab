@@ -33,6 +33,7 @@ def list_topics(base_dir: str | None = None) -> list[str]:
 
 
 class ReadDocTool(Tool):
+    scope = "agent"
     name = "read_doc"
     description = (
         "Load detailed prompt sections (per-tool usage, scoring schema, "

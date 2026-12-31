@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeou
 from typing import Any, Callable, Iterable
 
 from tools.base import ToolRegistry
+from env.payloads import parse_tool_result
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,16 @@ def _hb(msg: str) -> None:
         sys.stdout.flush()
     except Exception:
         pass
+
+
+def _attach_protocol_fields(results: list[dict]) -> list[dict]:
+    """Attach protocol-level status/metadata without changing message shape."""
+    for item in results:
+        parsed = parse_tool_result(item.get("content"), item.get("tool_name"))
+        item["status"] = parsed["status"]
+        item["metadata"] = parsed["metadata"]
+        item["termination_recommended"] = parsed["termination_recommended"]
+    return results
 
 
 def _timeout_payload(fn_name: str, timeout_s: float) -> str:
@@ -148,7 +159,7 @@ def execute_tools_concurrent(
                 "elapsed_ms": elapsed_ms,
                 "tool_name": fn_name,
             })
-        return results
+        return _attach_protocol_fields(results)
 
     results = [None] * len(tool_calls)
 
@@ -233,7 +244,7 @@ def execute_tools_concurrent(
         # drops anything that hadn't started yet.
         executor.shutdown(wait=False, cancel_futures=True)
 
-    return results  # type: ignore
+    return _attach_protocol_fields(results)  # type: ignore
 
 
 def run_parallel_branches(

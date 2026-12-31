@@ -6,9 +6,11 @@ import logging
 import os
 import time
 import hashlib
-from typing import Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 from core.agent import RetrosynthesisAgent
+from env.in_process import InProcessRetroEnv
 from core.llm_client import LLMClient
 from core.substrate_client import make_llm_client
 from core.prompt_loader import PromptLoader
@@ -93,21 +95,13 @@ def _build_sanity_judge_client(neural_cfg: dict, main_llm: LLMClient) -> LLMClie
     return client
 
 
-def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
-    """Build a RetrosynthesisAgent from config."""
-    _load_dotenv_once()
-    if config is None:
-        from core.config import load_config
-        config = load_config()
-
-    validate_deployment(config)
-
-    # LLM
+def _build_llm_client(config: dict) -> LLMClient:
+    """Build the main LLM client from config."""
     llm_cfg = config.get("llm", {}) if isinstance(config.get("llm"), dict) else {}
     fallback_cfg = (
         llm_cfg.get("fallback", {}) if isinstance(llm_cfg.get("fallback"), dict) else {}
     )
-    llm = make_llm_client(
+    return make_llm_client(
         base_url=config.get("llm_base_url", llm_cfg.get("base_url")),
         model=config.get("llm_model", llm_cfg.get("model")),
         temperature=config.get("temperature", llm_cfg.get("temperature", 0.2)),
@@ -130,14 +124,9 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
         context_window=config.get("llm_context_window", llm_cfg.get("context_window")),
     )
 
-    # Tool registry
-    registry = ToolRegistry()
 
-    # ── Plan-state tracking (TodoWrite / TodoRead) ──
-    from tools.todo import register_todo_tools
-    todo_store = register_todo_tools(registry)
-
-    # ── Result store: filesystem-as-memory for heavy tool results ──
+def _build_result_store(config: dict) -> ResultStore:
+    """Build the per-session ResultStore (agent-local memory backing)."""
     rs_cfg = config.get("result_store", {}) or {}
     base_dir = config.get("base_dir", REPO_ROOT)
     rs_dir_tmpl = rs_cfg.get("dir", "runs/_session_{session}/results_root")
@@ -185,32 +174,50 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
                 )
         except Exception:
             logger.exception("Result store TTL cleanup failed (non-fatal)")
+    return result_store
 
-    # ── JIT prompt-section loader + result loader ──
-    from tools.read_doc import ReadDocTool
-    from tools.load_result import LoadResultTool
-    prompts_cfg = config.get("prompts", {}) or {}
-    sections_dir = prompts_cfg.get("sections_dir", "prompts/sections")
-    if not os.path.isabs(sections_dir):
-        sections_dir = os.path.join(base_dir, sections_dir)
-    registry.register(ReadDocTool(base_dir=sections_dir))
-    registry.register(LoadResultTool(result_store))
 
-    # ── Long-horizon memory: scratchpad + backtrack tools ──
-    from tools.scratchpad import register_scratchpad_tools
-    scratchpad_cfg = config.get("scratchpad", {}) or {}
-    scratchpad_store = register_scratchpad_tools(
-        registry,
-        max_routes=scratchpad_cfg.get("max_routes"),
-        # Forwarded so SaveBestRouteTool can validate the LLM-supplied
-        # `total_score` against the persisted score_route payload pointed at
-        # by `score_route_result_id`. Without this the verification path is
-        # dormant and the LLM can claim arbitrary scores.
-        result_store=result_store,
-    )
+@dataclass
+class EnvRuntime:
+    """Environment-side bundle: env-owned tools and shared resources.
+
+    Environment tools live behind ``tools`` with ``scope="env"``;
+    agent-local memory tools are built separately in ``build_agent``.
+    ``build_agent`` wraps this bundle in ``InProcessRetroEnv`` to expose
+    the ``RetroEnv`` protocol to the agent.
+    """
+
+    tools: ToolRegistry
+    config: dict
+    result_store: ResultStore
+    precedent_db: Any = None
+    llm: LLMClient | None = None
+    scratchpad_store: Any = None
+
+
+def build_env(
+    config: dict | None = None,
+    *,
+    result_store: ResultStore | None = None,
+    llm: LLMClient | None = None,
+) -> EnvRuntime:
+    """Build the environment-owned tool registry and resources."""
+    _load_dotenv_once()
+    if config is None:
+        from core.config import load_config
+        config = load_config()
+
+    validate_deployment(config)
+
+    if llm is None:
+        llm = _build_llm_client(config)
+    if result_store is None:
+        result_store = _build_result_store(config)
+
+    base_dir = config.get("base_dir", REPO_ROOT)
+    registry = ToolRegistry(scope="env")
 
     # ── Template library: propagate configured dataset_dir ──
-    base_dir = config.get("base_dir", REPO_ROOT)
     templates_cfg = config.get("templates", {}) or {}
     dataset_dir = os.getenv("RETRO_TEMPLATE_DATASET_DIR") or templates_cfg.get("dataset_dir")
     if dataset_dir:
@@ -469,7 +476,84 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
         except Exception:
             logger.exception("Could not create NeuralRetroTool")
 
-    logger.info("Registered tools: %s", registry.tool_names)
+    # ── rank_routes (env tool) reads the shared scratchpad store ──
+    from tools.scratchpad import ScratchpadStore
+    from tools.builtins.rank_routes import RankRoutesTool
+    scratchpad_cfg = config.get("scratchpad", {}) or {}
+    scratchpad_store = (
+        ScratchpadStore(max_routes=scratchpad_cfg.get("max_routes"))
+        if scratchpad_cfg.get("max_routes") is not None
+        else ScratchpadStore()
+    )
+    registry.register(RankRoutesTool(scratchpad_store=scratchpad_store))
+
+    logger.info("Registered env tools: %s", registry.tool_names)
+    return EnvRuntime(
+        tools=registry,
+        config=config,
+        result_store=result_store,
+        precedent_db=precedent_db,
+        llm=llm,
+        scratchpad_store=scratchpad_store,
+    )
+
+
+def build_agent(
+    config: dict | None = None,
+    *,
+    env: EnvRuntime | None = None,
+    llm: LLMClient | None = None,
+) -> RetrosynthesisAgent:
+    """Build a RetrosynthesisAgent composed over an environment."""
+    _load_dotenv_once()
+    if config is None:
+        from core.config import load_config
+        config = load_config()
+
+    if env is None:
+        env = build_env(config, llm=llm)
+    elif llm is None:
+        llm = env.llm
+
+    validate_deployment(config)
+
+    if llm is None:
+        llm = _build_llm_client(config)
+
+    result_store = env.result_store
+    base_dir = config.get("base_dir", REPO_ROOT)
+    precedent_db = env.precedent_db
+
+    # ── Agent-local memory tools (never routed through the env protocol) ──
+    memory_registry = ToolRegistry(scope="agent")
+
+    from tools.todo import register_todo_tools
+    todo_store = register_todo_tools(memory_registry)
+
+    prompts_cfg = config.get("prompts", {}) or {}
+    sections_dir = prompts_cfg.get("sections_dir", "prompts/sections")
+    if not os.path.isabs(sections_dir):
+        sections_dir = os.path.join(base_dir, sections_dir)
+
+    from tools.read_doc import ReadDocTool
+    from tools.load_result import LoadResultTool
+    memory_registry.register(ReadDocTool(base_dir=sections_dir))
+    memory_registry.register(LoadResultTool(result_store))
+
+    from tools.scratchpad import register_scratchpad_tools
+    scratchpad_cfg = config.get("scratchpad", {}) or {}
+    scratchpad_store = register_scratchpad_tools(
+        memory_registry,
+        max_routes=scratchpad_cfg.get("max_routes"),
+        result_store=result_store,
+        store=getattr(env, "scratchpad_store", None),
+        include_rank_routes=False,
+    )
+    logger.info("Registered agent memory tools: %s", memory_registry.tool_names)
+
+    # Composite registry visible to the agent: env tools + memory tools,
+    # with local register() overrides supported for tests/customization.
+    registry = ToolRegistry(fallback=[env.tools, memory_registry])
 
     compaction_cfg = config.get("compaction", {}) or {}
     compaction_config = CompactionConfig(
@@ -613,5 +697,7 @@ def build_agent(config: dict | None = None) -> RetrosynthesisAgent:
         tool_timeout_s=ag_cfg.get("tool_timeout_s"),
         wallclock_s=ag_cfg.get("wallclock_s", 5400.0),
         final_answer_marker=ag_cfg.get("final_answer_marker"),
+        env=InProcessRetroEnv(env),
     )
+    agent.memory_tools = memory_registry
     return agent

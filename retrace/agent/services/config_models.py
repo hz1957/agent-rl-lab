@@ -166,18 +166,35 @@ class EvaluationConfig(BaseModel):
     dataset: str | None = None
     output: str = "eval_results.json"
 
-# ─── Root ───────────────────────────────────────────────────────────
+# ─── Split by ownership (agent/environment decoupling) ───────────────
+
+
+class EnvConfig(BaseModel):
+    """Environment-owned configuration blocks.
+
+    Consumed when building the environment / tool registry: synthetic
+    chemistry tools, stocks, template library, neural retrosynthesis
+    engines, route verifier, and precedent recall.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    templates: TemplatesConfig = Field(default_factory=TemplatesConfig)
+    suggest_templates: SuggestTemplatesConfig = Field(
+        default_factory=SuggestTemplatesConfig
+    )
+    stocks: dict[str, str] = Field(default_factory=dict)
+    neural_retro: NeuralRetroConfig = Field(default_factory=NeuralRetroConfig)
+    verifier: dict[str, Any] = Field(default_factory=dict)
+    precedent_recall: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentConfig(BaseModel):
-    """Root model. `extra="forbid"` to surface typo'd top-level keys.
+    """Agent-owned configuration blocks.
 
-    We deliberately don't model `verifier`, `compaction`, `stocks`, or
-    `precedent_recall` fully — those are consumed as opaque dicts by
-    downstream modules, and a partial schema here would create drift
-    between schema and runtime. They are declared as `dict[str, Any]`
-    so the root extra="forbid" check still catches unknown top-level
-    keys without forcing a nested rewrite.
+    Consumed when building the LLM client and agent loop: prompts,
+    scratchpad/result-store memory, compaction, postprocessing,
+    evaluation, and budget/stopping policy. Unknown top-level keys are
+    rejected (`extra="forbid"`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -187,16 +204,17 @@ class AgentConfig(BaseModel):
     prompts: PromptsConfig = Field(default_factory=PromptsConfig)
     postprocess: PostprocessConfig = Field(default_factory=PostprocessConfig)
     result_store: ResultStoreConfig = Field(default_factory=ResultStoreConfig)
-    templates: TemplatesConfig = Field(default_factory=TemplatesConfig)
-    suggest_templates: SuggestTemplatesConfig = Field(
-        default_factory=SuggestTemplatesConfig
-    )
-    stocks: dict[str, str] = Field(default_factory=dict)
-    neural_retro: NeuralRetroConfig = Field(default_factory=NeuralRetroConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
-    verifier: dict[str, Any] = Field(default_factory=dict)
     compaction: dict[str, Any] = Field(default_factory=dict)
-    precedent_recall: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetraceConfig(AgentConfig, EnvConfig):
+    """Flat root config composing agent-owned and env-owned blocks.
+
+    Runtime YAML stays flat (no nested ``env:``/``agent:`` wrappers); this
+    model is what schema validation checks against, while ``build_env``
+    and ``build_agent`` read only their respective halves.
+    """
 
 
 __all__ = [
@@ -211,5 +229,7 @@ __all__ = [
     "SuggestTemplatesConfig",
     "NeuralRetroConfig",
     "EvaluationConfig",
+    "EnvConfig",
     "AgentConfig",
+    "RetraceConfig",
 ]

@@ -1,6 +1,6 @@
 # ReTRACE Agent / Environment 解耦方案
 
-本文档整理 ReTRACE 与 FinEnvs/RetroEnv 的架构差异，并给出将 ReTRACE 拆分为可替换的 Agent Harness 与 Retro Environment 的推荐方案。**本文档只做设计说明，尚未实施代码改动。**
+本文档整理 ReTRACE 与 FinEnvs/RetroEnv 的架构差异，并给出将 ReTRACE 拆分为可替换的 Agent Harness 与 Retro Environment 的推荐方案。**实施状态：第 1–4 步已落地（in-process）；第 5 步（HTTP/MCP transport）留待按需实现。**
 
 ## 1. 现状结论
 
@@ -180,3 +180,13 @@ ReTRACE 作为探索型 agent harness 的优势应保留：
 3. 将 agent 对工具名/文本的硬编码改为读取结构化 metadata 与显式 `submit`。
 4. 评测 driver 改为通过协议运行。
 5. 待出现并行 rollout 或外部复用需求后，再实现 `HttpRetroEnvClient` / MCP server。
+
+
+## 8. 实施状态
+
+- 已完成第 1 步：环境工具（`scope="env"`）与 agent-local memory 工具（`scope="agent"`）分离；配置拆分为 `EnvConfig` / `AgentConfig`，由扁平的 `RetraceConfig` 统一校验。
+- 已完成第 2 步：新增 `RetroEnv` 协议与 `InProcessRetroEnv`，共享 payload 解析位于 `agent/env/payloads.py`。
+- 已完成第 3 步：`execute_tools_concurrent` 返回结构化 `status` / `metadata` / `termination_recommended`；agent 按 payload metadata 追踪 buyability、响应 `termination_recommended`，并提供显式 `submit()` 调用 `env.submit()`。旧 `"COMPLETE ROUTE FOUND"` 路径仍保留兼容。
+- 已完成第 4 步：`core/evaluation.py` 的路线评分改走 `env.submit()`（旧 scorer 路径保留兼容回退）。
+- 清理与接线：`build_agent()` 已将 `build_env()` 产出的 `EnvRuntime` 包装为 `InProcessRetroEnv` 挂到 agent（生产 `agent.submit()` 与 `_score_route_via_env` 均走协议）；移除了 agent 中按工具名/原始 JSON 回退追踪 buyability 的遗留分支、重复状态重置、`InProcessRetroEnv._decode` 转发层以及 `todo.py` 中错误的 `scope` 声明位置；补充了真实 `build_agent()` 路径的协议测试。
+- 待办第 5 步：出现并行 rollout 或外部进程复用需求时，再实现 `HttpRetroEnvClient` / MCP server。
